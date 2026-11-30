@@ -1,0 +1,58 @@
+[package]
+name = "studio-gui-acme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Prototype GUI for Pixel Studio on AcmeUI-Native (pinned git revision, see the root
+# Cargo.toml). The Slint app in studio-app stays the shipping GUI.
+
+[lib]
+name = "studio_gui_acme"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pixel-studio-next"
+path = "src/main.rs"
+
+[[bench]]
+name = "canvas"
+path = "benches/canvas.rs"
+harness = false
+
+[dependencies]
+acme-core.workspace = true
+acme-layout.workspace = true
+acme-platform.workspace = true
+acme-text.workspace = true
+acme-theme.workspace = true
+acme-ui.workspace = true
+acme-widgets.workspace = true
+anyhow.workspace = true
+image.workspace = true
+rayon.workspace = true
+rfd.workspace = true
+studio-core = { path = "../studio-core" }
+studio-editor = { path = "../studio-editor" }
+sys-locale = "0.3.2"
+# Only for `--bench-frames`: reports the adapter AcmeUI picks (same version as AcmeUI).
+wgpu = { version = "29.0.4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Owner window for native dialogs (same version as rfd).
+raw-window-handle = "0.6.2"
+# Dialog owner lookup, and for `--bench-frames` display, DPI, focus and memory facts AcmeUI
+# does not expose.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+acme-render-cpu.workspace = true
+tempfile = "3.27"
