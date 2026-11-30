@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use studio_editor::doc::{Doc, ToolSettings};
 
 use crate::contracts::ViewTransform;
+use crate::strings::{StrKey, tr};
 
 pub struct Model {
     pub doc: Doc,
@@ -34,5 +35,24 @@ impl Model {
             last_point: None,
             status: String::new(),
         }
+    }
+}
+
+impl Model {
+    /// Window title: `<name or Untitled>[ *] - Pixel Studio`.
+    pub fn window_title(&self) -> String {
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| tr(self.zh, StrKey::Untitled).to_owned());
+        let star = if self.doc.is_modified() { " *" } else { "" };
+        format!("{name}{star} - Pixel Studio")
+    }
+
+    /// True while a brush stroke is in progress (between `StrokeBegin` and `StrokeEnd`).
+    pub fn stroke_active(&self) -> bool {
+        self.last_point.is_some()
     }
 }

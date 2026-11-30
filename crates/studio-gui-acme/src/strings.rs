@@ -12,6 +12,32 @@ pub enum StrKey {
     Untitled,
     UnsavedTitle,
     UnsavedBody,
+    CannotOpen,
+    Saved,
+    SaveFailed,
+    FlattenedNote,
+    LanguageNow,
+}
+
+impl StrKey {
+    /// Every key, so completeness checks cannot miss a newly added variant.
+    pub const ALL: [StrKey; 15] = [
+        StrKey::Open,
+        StrKey::Save,
+        StrKey::SaveAs,
+        StrKey::Undo,
+        StrKey::Redo,
+        StrKey::Fit,
+        StrKey::Language,
+        StrKey::Untitled,
+        StrKey::UnsavedTitle,
+        StrKey::UnsavedBody,
+        StrKey::CannotOpen,
+        StrKey::Saved,
+        StrKey::SaveFailed,
+        StrKey::FlattenedNote,
+        StrKey::LanguageNow,
+    ];
 }
 
 pub fn tr(zh: bool, key: StrKey) -> &'static str {
@@ -36,19 +62,34 @@ pub fn tr(zh: bool, key: StrKey) -> &'static str {
         (false, StrKey::UnsavedTitle) => "Unsaved changes",
         (true, StrKey::UnsavedBody) => "目前的變更尚未儲存，確定要捨棄嗎？",
         (false, StrKey::UnsavedBody) => "You have unsaved changes. Discard them?",
+        (true, StrKey::CannotOpen) => "無法開啟：",
+        (false, StrKey::CannotOpen) => "Cannot open:",
+        (true, StrKey::Saved) => "已儲存：",
+        (false, StrKey::Saved) => "Saved:",
+        (true, StrKey::SaveFailed) => "儲存失敗：",
+        (false, StrKey::SaveFailed) => "Save failed:",
+        (true, StrKey::FlattenedNote) => "（已合併圖層匯出，原文件仍有未儲存的變更）",
+        (false, StrKey::FlattenedNote) => " (flattened export; layers are still unsaved)",
+        (true, StrKey::LanguageNow) => "語言：繁體中文",
+        (false, StrKey::LanguageNow) => "Language: English",
     }
 }
 
-/// Chooses the UI language: `PIXEL_STUDIO_LANG=zh|en` wins, otherwise a `zh*`
-/// `LANG`/`LC_ALL` locale selects Chinese. Defaults to English.
-pub fn detect_zh() -> bool {
-    if let Ok(v) = std::env::var("PIXEL_STUDIO_LANG") {
-        return v.starts_with("zh");
+/// Pure language rule shared with the Slint app: an explicit `PIXEL_STUDIO_LANG`
+/// value wins (anything not starting with `en`, case-insensitively, means Chinese);
+/// otherwise the system locale decides (`zh*` means Chinese, default English).
+pub fn zh_from(env_lang: Option<&str>, sys_locale: Option<&str>) -> bool {
+    if let Some(l) = env_lang {
+        return !l.to_lowercase().starts_with("en");
     }
-    ["LC_ALL", "LANG"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok())
-        .any(|v| v.starts_with("zh"))
+    sys_locale.is_some_and(|l| l.to_lowercase().starts_with("zh"))
+}
+
+/// Chooses the UI language from `PIXEL_STUDIO_LANG` and the system locale.
+pub fn detect_zh() -> bool {
+    let env = std::env::var("PIXEL_STUDIO_LANG").ok();
+    let locale = sys_locale::get_locale();
+    zh_from(env.as_deref(), locale.as_deref())
 }
 
 #[cfg(test)]
@@ -57,21 +98,32 @@ mod tests {
 
     #[test]
     fn every_key_has_both_languages() {
-        for key in [
-            StrKey::Open,
-            StrKey::Save,
-            StrKey::SaveAs,
-            StrKey::Undo,
-            StrKey::Redo,
-            StrKey::Fit,
-            StrKey::Language,
-            StrKey::Untitled,
-            StrKey::UnsavedTitle,
-            StrKey::UnsavedBody,
-        ] {
+        for key in StrKey::ALL {
             assert!(!tr(true, key).is_empty());
             assert!(!tr(false, key).is_empty());
-            assert_ne!(tr(true, key), tr(false, key));
+            assert_ne!(tr(true, key), tr(false, key), "{key:?}");
         }
+    }
+
+    #[test]
+    fn all_lists_each_variant_once() {
+        for (i, a) in StrKey::ALL.iter().enumerate() {
+            for b in &StrKey::ALL[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn language_rule_matches_slint_app() {
+        assert!(!zh_from(Some("en"), Some("zh-TW")));
+        assert!(!zh_from(Some("EN-us"), None));
+        assert!(zh_from(Some("zh"), Some("en-US")));
+        assert!(zh_from(Some("fr"), None));
+        assert!(zh_from(Some(""), None));
+        assert!(zh_from(None, Some("zh-TW")));
+        assert!(zh_from(None, Some("ZH_hant")));
+        assert!(!zh_from(None, Some("en-US")));
+        assert!(!zh_from(None, None));
     }
 }
