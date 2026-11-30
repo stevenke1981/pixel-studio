@@ -28,6 +28,15 @@ Check (Test-Path 'HKCU:\Software\Classes\PixelStudio.Image\shell\open\command') 
 $def = (Get-ItemProperty 'HKCU:\Software\Classes\.png' -ErrorAction SilentlyContinue).'(default)'
 Check ($def -ne 'PixelStudio.Image') "default PNG handler not hijacked"
 
+$caps = 'Software\Classes\Applications\pixel-studio.exe\Capabilities'
+$fa = Get-ItemProperty "HKCU:\$caps\FileAssociations"
+foreach ($e in '.png', '.jpg', '.jpeg') {
+    Check ($fa.$e -eq 'PixelStudio.Image') "default-app capability for $e"
+}
+Check ((Get-ItemProperty 'HKCU:\Software\RegisteredApplications').'Pixel Studio' -eq $caps) "listed in Default apps"
+$jpg = (Get-ItemProperty 'HKCU:\Software\Classes\.jpg' -ErrorAction SilentlyContinue).'(default)'
+Check ($jpg -ne 'PixelStudio.Image') "default JPEG handler not hijacked"
+
 $ver = & (Join-Path $dir 'studio-cli.exe') --version
 Check ($LASTEXITCODE -eq 0) "studio-cli --version: $ver"
 $tmp = Join-Path $env:RUNNER_TEMP 'pssmoke'
@@ -42,6 +51,9 @@ Start-Sleep -Seconds 3
 Check (-not (Test-Path (Join-Path $dir 'pixel-studio.exe'))) "pixel-studio.exe removed"
 Check (-not (Test-Path $edit)) "context menu removed"
 Check (-not (Test-Path 'HKCU:\Software\Classes\PixelStudio.Image')) "ProgID removed"
+Check (-not (Test-Path "HKCU:\$caps")) "capabilities removed"
+$ra = Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue
+Check (($null -eq $ra) -or ($null -eq $ra.'Pixel Studio')) "Default apps entry removed"
 $owp = Get-ItemProperty 'HKCU:\Software\Classes\.png\OpenWithProgids' -ErrorAction SilentlyContinue
 Check (($null -eq $owp) -or ($null -eq $owp.'PixelStudio.Image')) "Open With entry removed"
 Check (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Pixel Studio.lnk'))) "Desktop shortcut removed"

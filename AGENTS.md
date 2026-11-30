@@ -30,7 +30,7 @@ Designed to be **Human-First** (bilingual `zh-TW` / `en` GUI, intuitive Paint-su
   - `src/ui.rs` & `ui/app.slint` — Slint UI adapter, 132 original SVG icons (`ui/icons/`; 131 generated via `scripts/gen-icons.py` + `tool-tape.svg`), collapsible inspector (46px icon rail, F4, persisted), focus mode (Tab hides tool column + inspector, transient), multi-image C2PA add/strip into a new folder from the C2PA dialog, Windows CJK font fallback (`src/fonts.rs`), and bilingual strings (`zh-TW` default on Chinese locales, `en` elsewhere, override via `PIXEL_STUDIO_LANG=en|zh`).
   - `src/tape.rs` — 10 procedural pattern tape sticker brushes.
   - `src/capture.rs` — cross-platform screen capture.
-  - `src/shell.rs` — per-user OS context menu and "Open With" registration (`--register-shell` / `--unregister-shell`).
+  - `src/shell.rs` — per-user OS context menu and "Open With" registration (`--register-shell` / `--unregister-shell`), plus opt-in default PNG/JPEG app (`--set-default`: Windows declares Capabilities and opens Settings > Default apps, never writes `UserChoice` or the extension's default value; Linux uses `xdg-mime`).
 - `crates/studio-cli/` — Headless CLI (`studio-cli`) exposing all `studio-core` operations with human-readable output by default and `--json` for AI agents and scripts.
 
 `Cargo.toml` at repo root is a virtual workspace; never add a `[package]` section there.
@@ -119,6 +119,7 @@ cargo run -p studio-cli -- --json gif ./frames_dir anim.gif --delay-ms 100
 pixel-studio [--edit|--view] [FILE]
 pixel-studio --register-shell
 pixel-studio --unregister-shell
+pixel-studio --set-default
 pixel-studio --version
 pixel-studio --help
 ```

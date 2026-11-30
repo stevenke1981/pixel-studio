@@ -10,7 +10,7 @@ mod ui;
 use anyhow::Result;
 
 /// Parsed command line: `pixel-studio [--edit|--view] [FILE]`,
-/// `--register-shell`, `--unregister-shell`, `--version`, `--help`.
+/// `--register-shell`, `--unregister-shell`, `--set-default`, `--version`, `--help`.
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
     pub file: Option<std::path::PathBuf>,
@@ -24,6 +24,7 @@ Usage:
   pixel-studio [--edit|--view] [FILE]
   pixel-studio --register-shell
   pixel-studio --unregister-shell
+  pixel-studio --set-default
   pixel-studio --version
   pixel-studio --help
 
@@ -32,6 +33,8 @@ Options:
   --view               Open FILE in viewer mode
   --register-shell     Register current-user shell context menu & Open With entries
   --unregister-shell   Remove current-user shell context menu & Open With entries
+  --set-default        Register, then choose Pixel Studio as the default PNG/JPEG app
+                       (Windows: opens Settings > Default apps)
   -V, --version        Print version and exit
   -h, --help           Print help and exit";
 
@@ -75,6 +78,13 @@ fn main() -> Result<()> {
                     .map(|l| l != "en")
                     .unwrap_or(true);
                 console_print(&shell::register(zh)?);
+                return Ok(());
+            }
+            Some("--set-default") => {
+                let zh = std::env::var("PIXEL_STUDIO_LANG")
+                    .map(|l| l != "en")
+                    .unwrap_or(true);
+                console_print(&shell::set_default(zh)?);
                 return Ok(());
             }
             Some("--unregister-shell") => {

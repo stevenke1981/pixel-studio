@@ -32,6 +32,17 @@ Downloads: [Releases](https://github.com/stevenke1981/pixel-studio/releases)
 - Select the Crop tool and choose a rectangle, circle, or freehand outline in the Adjust panel. Drag a freehand outline and release to close it. Choose whether to keep or remove the selected content, then press Enter or Apply crop. Removed pixels become transparent; keeping a nonrectangular selection trims to its bounds and makes the outside transparent. Masked crops flatten visible layers, which Undo restores. Export to PNG or another transparency-capable format to preserve transparency.
 - Select the Tape sticker brush, choose one of ten patterns and a width in the Tools panel, and drag to apply it. Each stroke is a separate editable layer that can be moved, adjusted, or undone. Tape is translucent decoration; use the redaction tool to conceal sensitive information.
 
+## v0.5.0: pro editing, selection mosaic, multi-image C2PA, PNG/JPEG file associations
+
+- **Pro image suite**: histogram, levels, shadows/highlights, 8 color looks, 10 blend modes, gradient / magic wand / clone stamp, cutout, auto trim, card framing and stylize effects (see above).
+- **Selection mosaic, shaped crop and tape sticker brush**.
+- **Collapsible inspector (F4) and focus mode (Tab)**: the inspector collapses to a remembered 46px icon rail; Tab temporarily hides the tool column and inspector.
+- **Multi-image C2PA**: add or remove credentials for several images at once from the C2PA dialog; outputs go to a new folder and never overwrite the originals.
+- **PNG/JPEG file associations**: Pixel Studio is listed under Windows Settings > Apps > Default apps; open that page from the installer, the Settings tab or `pixel-studio --set-default` (see "Shell menu and file associations").
+- JFIF format, plus a format picker for Save / Save As.
+
+See the [v0.5.0 release notes and limitations](https://github.com/stevenke1981/pixel-studio/blob/v0.5.0/docs/releases/v0.5.0.zh-TW.md) (Traditional Chinese).
+
 ## v0.4.1: individual redaction deletion and editing safety
 
 Select, delete and undo individual automatic or manual redaction boxes, independently of their apply checkboxes. This version also fixes unsaved-edit protection, atomic writes, gesture cancellation and stale OCR results. See the [Traditional Chinese release notes and limitations](https://github.com/stevenke1981/pixel-studio/blob/v0.4.1/docs/releases/v0.4.1.zh-TW.md). Native Windows mouse/keyboard interaction and GUI export for the new feature have not been fully validated; testing-backend checks and CI screenshots do not replace native interaction acceptance.
@@ -129,14 +140,17 @@ studio-cli [--json] c2pa-info in.jpg
 studio-cli [--json] c2pa-remove-file in.jpg out.jpg
 studio-cli [--json] c2pa-add in_dir out_dir [--title Title] [--creator Creator]
 studio-cli [--json] c2pa-remove in_dir out_dir
+studio-cli [--json] c2pa-add-files FILE_OR_DIR... [--new-folder] [--output-dir DIR] [--title TITLE] [--creator NAME]
+studio-cli [--json] c2pa-remove-files FILE_OR_DIR... [--new-folder] [--output-dir DIR]
 studio-cli [--json] batch in_dir out_dir --format webp [--max-width 1920] [--watermark-text Text]
 studio-cli [--json] gif frames_dir out.gif [--delay-ms 120]
 ```
 
 ## Shell menu and file associations
 
-- Installer tasks: right-click menu, add to "Open with" (on by default, keeps your default app), make default for PNG/WebP (off by default), desktop icon.
-- Portable: `pixel-studio --register-shell` (current user only; HKCU on Windows), undo with `--unregister-shell`.
+- Installer tasks: right-click menu, add to "Open with" (on by default, keeps your default app), make default for PNG/JPEG (off by default), desktop icon.
+- **Default app for PNG/JPEG**: tick that installer task, click "Set as default for PNG/JPEG…" in the Settings tab, or run `pixel-studio --set-default`. Windows opens Default apps > Pixel Studio; choose Pixel Studio for `.png`, `.jpg` and `.jpeg`. Windows requires the user to confirm this, so the app never forces it. Linux uses `xdg-mime`; on macOS use Get Info in Finder.
+- Portable: `pixel-studio --register-shell` (current user only; HKCU on Windows), undo with `--unregister-shell`. The entries store the executable path, so run it again after moving the app.
 - Linux: `.desktop` (Open With), Nautilus scripts, Dolphin service menu, Nemo actions. macOS: Finder Quick Actions, and the `.app` declares image document types.
 - Arguments: `pixel-studio [--edit|--view] FILE`
 

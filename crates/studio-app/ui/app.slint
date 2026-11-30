@@ -1715,6 +1715,7 @@ export component AppWindow inherits Window {
                                     IBtn { icon: @image-url("icons/shell.svg"); tip: T.t("註冊右鍵選單與開啟方式", "Register right-click menu & Open With"); clicked => { root.action("shell-register"); } }
                                     IBtn { icon: @image-url("icons/unregister.svg"); tip: T.t("移除右鍵選單登錄", "Remove right-click menu registration"); clicked => { root.action("shell-unregister"); } }
                                 }
+                                Button { text: T.t("設為 PNG／JPEG 預設程式…", "Set as default for PNG/JPEG…"); clicked => { root.action("shell-default"); } }
                                 Section { text: T.t("關於", "About"); }
                                 Text { text: "Pixel Studio " + root.version + "\n" + T.t("Rust + Slint，MIT 授權。", "Rust + Slint, MIT licensed."); wrap: word-wrap; }
                                 Button { text: T.t("鍵盤快捷鍵…", "Keyboard shortcuts…"); clicked => { root.keys-open = true; } }
