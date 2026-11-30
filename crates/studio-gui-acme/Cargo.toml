@@ -24,8 +24,10 @@ harness = false
 [dependencies]
 acme-core.workspace = true
 acme-layout.workspace = true
+acme-platform.workspace = true
 acme-text.workspace = true
 acme-theme.workspace = true
+acme-ui.workspace = true
 acme-widgets.workspace = true
 anyhow.workspace = true
 image.workspace = true
@@ -33,6 +35,8 @@ rayon.workspace = true
 rfd.workspace = true
 studio-core = { path = "../studio-core" }
 studio-editor = { path = "../studio-editor" }
+sys-locale = "0.3.2"
 
 [dev-dependencies]
 acme-render-cpu.workspace = true
+tempfile = "3.27"

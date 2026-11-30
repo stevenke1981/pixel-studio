@@ -106,6 +106,9 @@ opt-level = 3
 [profile.release.package.acme-render-cpu]
 opt-level = 3
 
+[profile.release.package.acme-render-wgpu]
+opt-level = 3
+
 [profile.release.package.acme-text]
 opt-level = 3
 
