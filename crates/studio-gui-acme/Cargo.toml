@@ -36,6 +36,19 @@ rfd.workspace = true
 studio-core = { path = "../studio-core" }
 studio-editor = { path = "../studio-editor" }
 sys-locale = "0.3.2"
+# Only for `--bench-frames`: reports the adapter AcmeUI picks (same version as AcmeUI).
+wgpu = { version = "29.0.4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Only for `--bench-frames`: display, DPI, focus and memory facts AcmeUI does not expose.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 acme-render-cpu.workspace = true

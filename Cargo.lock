@@ -7134,6 +7134,8 @@ dependencies = [
  "studio-editor",
  "sys-locale",
  "tempfile",
+ "wgpu 29.0.4",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
