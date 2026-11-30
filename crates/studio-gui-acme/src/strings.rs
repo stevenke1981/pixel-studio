@@ -12,6 +12,8 @@ pub enum StrKey {
     Untitled,
     UnsavedTitle,
     UnsavedBody,
+    OverwriteTitle,
+    OverwriteBody,
     CannotOpen,
     Saved,
     SaveFailed,
@@ -24,7 +26,7 @@ pub enum StrKey {
 
 impl StrKey {
     /// Every key, so completeness checks cannot miss a newly added variant.
-    pub const ALL: [StrKey; 17] = [
+    pub const ALL: [StrKey; 19] = [
         StrKey::Open,
         StrKey::Save,
         StrKey::SaveAs,
@@ -35,6 +37,8 @@ impl StrKey {
         StrKey::Untitled,
         StrKey::UnsavedTitle,
         StrKey::UnsavedBody,
+        StrKey::OverwriteTitle,
+        StrKey::OverwriteBody,
         StrKey::CannotOpen,
         StrKey::Saved,
         StrKey::SaveFailed,
@@ -67,6 +71,12 @@ pub fn tr(zh: bool, key: StrKey) -> &'static str {
         (false, StrKey::UnsavedTitle) => "Unsaved changes",
         (true, StrKey::UnsavedBody) => "目前的變更尚未儲存，確定要捨棄嗎？",
         (false, StrKey::UnsavedBody) => "You have unsaved changes. Discard them?",
+        (true, StrKey::OverwriteTitle) => "檔案已存在",
+        (false, StrKey::OverwriteTitle) => "File already exists",
+        (true, StrKey::OverwriteBody) => "加上副檔名後的檔案已存在，要取代嗎？",
+        (false, StrKey::OverwriteBody) => {
+            "A file with the added extension already exists. Replace it?"
+        }
         (true, StrKey::CannotOpen) => "無法開啟：",
         (false, StrKey::CannotOpen) => "Cannot open:",
         (true, StrKey::Saved) => "已儲存：",

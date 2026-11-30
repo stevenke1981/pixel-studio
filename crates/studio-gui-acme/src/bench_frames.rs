@@ -631,21 +631,22 @@ pub fn run(args: &[String]) -> ExitCode {
 /// The few OS facts AcmeUI does not provide.
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use studio_gui_acme::native_window::MainWindow;
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{
         DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
     };
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetThreadDpiAwarenessContext,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST,
-        IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-        SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
+        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        WS_EX_NOACTIVATE,
     };
 
     pub fn scale_factor() -> f64 {
@@ -665,31 +666,15 @@ mod win {
         unsafe { GetForegroundWindow() as usize }
     }
 
-    unsafe extern "system" fn first_visible(hwnd: HWND, out: LPARAM) -> i32 {
-        // SAFETY: `out` is the `HWND` slot passed by `yield_input` below.
-        unsafe {
-            if IsWindowVisible(hwnd) == 0 {
-                return 1;
-            }
-            *(out as *mut HWND) = hwnd;
-        }
-        0
-    }
-
     /// Keeps the benchmark window visible without keyboard focus and gives the focus back
     /// to the window that had it. Returns whether the benchmark window is not focused.
     pub fn yield_input(previous: usize) -> bool {
-        let mut hwnd: HWND = std::ptr::null_mut();
-        // SAFETY: the callback only runs during the call and writes to the live local.
+        let Some(window) = MainWindow::find() else {
+            return false;
+        };
+        let hwnd = window.hwnd() as HWND;
+        // SAFETY: `hwnd` is a live window of this thread.
         unsafe {
-            EnumThreadWindows(
-                GetCurrentThreadId(),
-                Some(first_visible),
-                &raw mut hwnd as LPARAM,
-            );
-            if hwnd.is_null() {
-                return false;
-            }
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;

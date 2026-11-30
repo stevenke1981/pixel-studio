@@ -11,8 +11,12 @@ use crate::strings::{StrKey, tr};
 
 pub trait Host {
     fn pick_open(&mut self, zh: bool) -> Option<PathBuf>;
+    /// The path exactly as chosen; the dialog asked about overwriting this path only.
     fn pick_save(&mut self, zh: bool, suggested: &str) -> Option<PathBuf>;
     fn confirm_discard(&mut self, zh: bool) -> bool;
+    /// Asks whether `p`, which the save dialog did not ask about, may be replaced.
+    fn confirm_overwrite(&mut self, zh: bool, p: &Path) -> bool;
+    fn exists(&mut self, p: &Path) -> bool;
     fn load(&mut self, p: &Path) -> Result<DynamicImage>;
     fn save(&mut self, img: &DynamicImage, p: &Path) -> Result<()>;
 }
@@ -26,10 +30,29 @@ fn preferred_format(suggested: &str) -> SupportedFormat {
     SupportedFormat::from_path(suggested).unwrap_or(SupportedFormat::Png)
 }
 
-/// Turns a raw dialog result into the final output path, appending the suggested
-/// format's extension when the user typed none (or an unknown one).
-pub fn resolve_pick(raw: PathBuf, suggested: &str) -> PathBuf {
-    studio_core::resolve_save_target(raw, preferred_format(suggested)).0
+/// Makes the main window the dialog's owner where its handle is known, so it cannot be
+/// clicked while the dialog is open.
+fn owned_file_dialog() -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new();
+    #[cfg(windows)]
+    if let Some(window) = crate::native_window::MainWindow::find() {
+        return dialog.set_parent(&window);
+    }
+    dialog
+}
+
+/// A yes/no question owned by the main window; closing it means no.
+fn ask(title: &str, body: String) -> bool {
+    let dialog = rfd::MessageDialog::new()
+        .set_title(title)
+        .set_description(body)
+        .set_buttons(rfd::MessageButtons::YesNo);
+    #[cfg(windows)]
+    let dialog = match crate::native_window::MainWindow::find() {
+        Some(window) => dialog.set_parent(&window),
+        None => dialog,
+    };
+    dialog.show() == rfd::MessageDialogResult::Yes
 }
 
 /// Encoding options used for every save: JPEG 92, lossless WebP, white matte for
@@ -52,7 +75,7 @@ pub struct NativeHost;
 
 impl Host for NativeHost {
     fn pick_open(&mut self, zh: bool) -> Option<PathBuf> {
-        let mut dialog = rfd::FileDialog::new().set_title(tr(zh, StrKey::Open));
+        let mut dialog = owned_file_dialog().set_title(tr(zh, StrKey::Open));
         for (label, exts) in SupportedFormat::open_filter_entries(zh) {
             dialog = dialog.add_filter(label, exts);
         }
@@ -60,22 +83,30 @@ impl Host for NativeHost {
     }
 
     fn pick_save(&mut self, zh: bool, suggested: &str) -> Option<PathBuf> {
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = owned_file_dialog()
             .set_title(tr(zh, StrKey::SaveAs))
             .set_file_name(suggested);
         for (label, exts) in save_filters(zh, suggested) {
             dialog = dialog.add_filter(label, exts);
         }
-        dialog.save_file().map(|raw| resolve_pick(raw, suggested))
+        dialog.save_file()
     }
 
     fn confirm_discard(&mut self, zh: bool) -> bool {
-        rfd::MessageDialog::new()
-            .set_title(tr(zh, StrKey::UnsavedTitle))
-            .set_description(tr(zh, StrKey::UnsavedBody))
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show()
-            == rfd::MessageDialogResult::Yes
+        ask(
+            tr(zh, StrKey::UnsavedTitle),
+            tr(zh, StrKey::UnsavedBody).to_owned(),
+        )
+    }
+
+    fn confirm_overwrite(&mut self, zh: bool, p: &Path) -> bool {
+        let body = format!("{}\n{}", tr(zh, StrKey::OverwriteBody), p.display());
+        ask(tr(zh, StrKey::OverwriteTitle), body)
+    }
+
+    fn exists(&mut self, p: &Path) -> bool {
+        // When it cannot be told, asking is the safe side.
+        p.try_exists().unwrap_or(true)
     }
 
     fn load(&mut self, p: &Path) -> Result<DynamicImage> {
@@ -181,18 +212,11 @@ mod tests {
     }
 
     #[test]
-    fn pick_resolution_appends_missing_or_unknown_extension() {
-        assert_eq!(
-            resolve_pick(PathBuf::from("out/pic"), "x.webp"),
-            PathBuf::from("out/pic.webp")
-        );
-        assert_eq!(
-            resolve_pick(PathBuf::from("out/pic.v2"), "x"),
-            PathBuf::from("out/pic.v2.png")
-        );
-        assert_eq!(
-            resolve_pick(PathBuf::from("out/pic.jpg"), "x.png"),
-            PathBuf::from("out/pic.jpg")
-        );
+    fn exists_sees_files_only_where_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.png");
+        assert!(!NativeHost.exists(&p));
+        std::fs::write(&p, b"x").unwrap();
+        assert!(NativeHost.exists(&p));
     }
 }

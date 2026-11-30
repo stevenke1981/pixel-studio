@@ -32,7 +32,9 @@ use crate::view::{view, zoom_text};
 /// Text shaping state shared across frames.
 pub struct TextCtx {
     pub fonts: FontSystem,
-    pub atlas: GlyphAtlas,
+    /// Private on purpose: every chrome build clears it and [`merge_uploads`] zero-fills the
+    /// gaps between glyphs, so a second user would lose its glyphs. Others need their own.
+    atlas: GlyphAtlas,
 }
 
 impl TextCtx {

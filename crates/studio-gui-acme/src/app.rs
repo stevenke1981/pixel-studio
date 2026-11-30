@@ -15,6 +15,8 @@ use acme_platform::{
     WindowId, WindowRequest,
 };
 use acme_widgets::painter_bridge::theme_color;
+use anyhow::Result;
+use image::DynamicImage;
 
 use crate::canvas::{CanvasPresenter, PaintStats};
 use crate::chrome::{Chrome, ChromeCache, Interaction, TextCtx, chrome_theme};
@@ -43,6 +45,51 @@ enum Drag {
     Chrome,
     Paint,
     Pan { button: u16, last: (f32, f32) },
+}
+
+/// Passes everything on and remembers whether a modal dialog was shown.
+struct DialogWatch<'a> {
+    host: &'a mut dyn Host,
+    shown: bool,
+}
+
+impl Host for DialogWatch<'_> {
+    fn pick_open(&mut self, zh: bool) -> Option<PathBuf> {
+        self.shown = true;
+        self.host.pick_open(zh)
+    }
+    fn pick_save(&mut self, zh: bool, suggested: &str) -> Option<PathBuf> {
+        self.shown = true;
+        self.host.pick_save(zh, suggested)
+    }
+    fn confirm_discard(&mut self, zh: bool) -> bool {
+        self.shown = true;
+        self.host.confirm_discard(zh)
+    }
+    fn confirm_overwrite(&mut self, zh: bool, p: &Path) -> bool {
+        self.shown = true;
+        self.host.confirm_overwrite(zh, p)
+    }
+    fn exists(&mut self, p: &Path) -> bool {
+        self.host.exists(p)
+    }
+    fn load(&mut self, p: &Path) -> Result<DynamicImage> {
+        self.host.load(p)
+    }
+    fn save(&mut self, img: &DynamicImage, p: &Path) -> Result<()> {
+        self.host.save(img, p)
+    }
+}
+
+/// Input that starts something. Releases always pass, so nothing stays held down.
+fn starts_something(event: &PlatformEvent) -> bool {
+    matches!(
+        event,
+        PlatformEvent::PointerButton { pressed: true, .. }
+            | PlatformEvent::Key { pressed: true, .. }
+            | PlatformEvent::Scroll { .. }
+            | PlatformEvent::FileDropped { .. }
+    )
 }
 
 /// Timings of the last [`Application::frame`] call.
@@ -75,6 +122,9 @@ pub struct App {
     space: bool,
     cursor: CursorIcon,
     dropped: Vec<PathBuf>,
+    /// A modal dialog was just open. Input meant for the window behind it was queued and is
+    /// replayed next; it is ignored until the event queue has drained (`background_tick`).
+    after_dialog: bool,
     requests: Vec<WindowRequest>,
     started: Instant,
     stats: FrameStats,
@@ -105,6 +155,7 @@ impl App {
             space: false,
             cursor: CursorIcon::Default,
             dropped: Vec::new(),
+            after_dialog: false,
             // There is no text field; an active IME would swallow Space and shortcuts.
             requests: vec![WindowRequest::SetImeAllowed(false)],
             started: Instant::now(),
@@ -135,12 +186,29 @@ impl App {
 
     /// Runs one message and performs its effects. Returns whether to redraw.
     fn dispatch(&mut self, msg: Msg) -> bool {
-        let effects = update(&mut self.model, msg, self.host.as_mut());
+        let effects = self.run(msg);
         let (redraw, close) = self.perform(effects);
         if close {
             self.requests.push(WindowRequest::Close);
         }
         redraw
+    }
+
+    fn run(&mut self, msg: Msg) -> Vec<Effect> {
+        let mut host = DialogWatch {
+            host: self.host.as_mut(),
+            shown: false,
+        };
+        let effects = update(&mut self.model, msg, &mut host);
+        if host.shown {
+            // Whatever was held when the dialog opened was released over the dialog.
+            self.after_dialog = true;
+            self.drag = Drag::None;
+            self.left_window = false;
+            self.space = false;
+            self.clicks.cancel();
+        }
+        effects
     }
 
     /// Returns (redraw, close).
@@ -452,6 +520,9 @@ impl Application for App {
     }
 
     fn event(&mut self, event: PlatformEvent) -> bool {
+        if self.after_dialog && starts_something(&event) {
+            return false;
+        }
         let redraw = match event {
             PlatformEvent::Resized {
                 logical_width,
@@ -515,8 +586,11 @@ impl Application for App {
     }
 
     fn close_requested(&mut self, _window: WindowId) -> bool {
+        if self.after_dialog {
+            return false;
+        }
         self.drag = Drag::None;
-        let effects = update(&mut self.model, Msg::CloseRequested, self.host.as_mut());
+        let effects = self.run(Msg::CloseRequested);
         self.perform(effects).1
     }
 
@@ -524,12 +598,15 @@ impl Application for App {
         self.chrome.invalidate();
     }
 
-    /// Polls only while dropped files wait, so an idle application never wakes up.
+    /// Polls only while dropped files wait or a dialog has just closed, so an idle application
+    /// never wakes up.
     fn background_poll_interval(&self) -> Option<Duration> {
-        (!self.dropped.is_empty()).then_some(Duration::from_millis(1))
+        (self.after_dialog || !self.dropped.is_empty()).then_some(Duration::from_millis(1))
     }
 
+    /// Runs once the queued events were delivered.
     fn background_tick(&mut self) -> bool {
+        self.after_dialog = false;
         self.open_dropped()
     }
 

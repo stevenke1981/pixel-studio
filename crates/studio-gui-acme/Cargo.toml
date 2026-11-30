@@ -40,7 +40,10 @@ sys-locale = "0.3.2"
 wgpu = { version = "29.0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# Only for `--bench-frames`: display, DPI, focus and memory facts AcmeUI does not expose.
+# Owner window for native dialogs (same version as rfd).
+raw-window-handle = "0.6.2"
+# Dialog owner lookup, and for `--bench-frames` display, DPI, focus and memory facts AcmeUI
+# does not expose.
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

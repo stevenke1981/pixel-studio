@@ -48,14 +48,16 @@ pub fn update(m: &mut Model, msg: Msg, host: &mut dyn Host) -> Vec<Effect> {
             end_stroke(m);
             redraw |= save(m, host, true);
         }
-        Msg::Undo => {
+        // With nothing to undo or redo the key does nothing, also not to a running stroke.
+        Msg::Undo if m.doc.can_undo() => {
             end_stroke(m);
             redraw |= m.doc.undo();
         }
-        Msg::Redo => {
+        Msg::Redo if m.doc.can_redo() => {
             end_stroke(m);
             redraw |= m.doc.redo();
         }
+        Msg::Undo | Msg::Redo => {}
         Msg::ZoomAbout { anchor, factor } => {
             if finite2(anchor) {
                 m.view.zoom_about(anchor, factor);
@@ -188,7 +190,12 @@ fn save(m: &mut Model, host: &mut dyn Host, force_dialog: bool) -> bool {
             let Some(raw) = host.pick_save(m.zh, &suggested) else {
                 return false;
             };
-            studio_core::resolve_save_target(raw, fmt).0
+            let target = studio_core::resolve_save_target(&raw, fmt).0;
+            // The dialog asked about `raw`; an appended extension names another file.
+            if target != raw && host.exists(&target) && !host.confirm_overwrite(m.zh, &target) {
+                return false;
+            }
+            target
         }
     };
 
@@ -349,6 +356,8 @@ mod tests {
         open_answers: VecDeque<Option<PathBuf>>,
         save_answers: VecDeque<Option<PathBuf>>,
         discard_answers: VecDeque<bool>,
+        overwrite_answers: VecDeque<bool>,
+        existing: Vec<PathBuf>,
         load_fails: bool,
         save_fails: bool,
         load_size: (u32, u32),
@@ -369,6 +378,13 @@ mod tests {
         fn confirm_discard(&mut self, _zh: bool) -> bool {
             self.calls.push("confirm".into());
             self.discard_answers.pop_front().unwrap_or(false)
+        }
+        fn confirm_overwrite(&mut self, _zh: bool, p: &Path) -> bool {
+            self.calls.push(format!("overwrite {}", p.display()));
+            self.overwrite_answers.pop_front().unwrap_or(false)
+        }
+        fn exists(&mut self, p: &Path) -> bool {
+            self.existing.iter().any(|e| e == p)
         }
         fn load(&mut self, p: &Path) -> Result<DynamicImage> {
             self.calls.push("load".into());
@@ -580,6 +596,79 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_without_history_leave_the_stroke_alone() {
+        // Redo after the first dab: painting cleared the redo history.
+        let (mut m, mut h) = (model(), FakeHost::default());
+        update(&mut m, Msg::StrokeBegin((10.0, 10.0)), &mut h);
+        assert!(update(&mut m, Msg::Redo, &mut h).is_empty());
+        assert!(m.stroke_active());
+        let before = pixels(&m);
+        update(&mut m, Msg::StrokeTo((40.0, 40.0)), &mut h);
+        assert_ne!(pixels(&m), before, "the rest of the drag still paints");
+        update(&mut m, Msg::StrokeEnd, &mut h);
+        update(&mut m, Msg::Undo, &mut h);
+        assert!(!m.doc.can_undo(), "still one undo step");
+
+        // Undo while a stroke from outside has not reached the canvas yet.
+        let (mut m, mut h) = (model(), FakeHost::default());
+        update(&mut m, Msg::StrokeBegin((-500.0, 10.0)), &mut h);
+        assert!(update(&mut m, Msg::Undo, &mut h).is_empty());
+        update(&mut m, Msg::StrokeTo((40.0, 10.0)), &mut h);
+        assert!(m.doc.can_undo());
+    }
+
+    #[test]
+    fn redo_before_the_first_paint_ends_the_stroke() {
+        let (mut m, mut h) = (model(), FakeHost::default());
+        draw(&mut m, &mut h, &[(5.0, 5.0), (30.0, 20.0)]);
+        let painted = pixels(&m);
+        update(&mut m, Msg::Undo, &mut h);
+        update(&mut m, Msg::StrokeBegin((-500.0, 10.0)), &mut h);
+        update(&mut m, Msg::Redo, &mut h);
+        assert!(!m.stroke_active());
+        assert_eq!(pixels(&m), painted);
+    }
+
+    #[test]
+    fn an_appended_extension_never_replaces_a_file_without_asking() {
+        for (typed, target) in [("photo", "photo.png"), ("report.v2", "report.v2.png")] {
+            let (mut m, mut h) = (model(), FakeHost::default());
+            h.existing.push(PathBuf::from(target));
+            draw(&mut m, &mut h, &[(5.0, 5.0)]);
+            let asked = format!("overwrite {target}");
+
+            // Refused: nothing is written and the target stays unconfirmed.
+            h.save_answers.push_back(Some(PathBuf::from(typed)));
+            assert!(update(&mut m, Msg::Save, &mut h).is_empty());
+            assert_eq!(h.calls, ["pick_save", asked.as_str()]);
+            assert!(h.saved.is_empty());
+            assert!(m.doc.is_modified() && !m.save_confirmed);
+            assert_eq!(m.path, None);
+
+            // Accepted: written, and later saves are silent.
+            h.calls.clear();
+            h.save_answers.push_back(Some(PathBuf::from(typed)));
+            h.overwrite_answers.push_back(true);
+            update(&mut m, Msg::Save, &mut h);
+            update(&mut m, Msg::Save, &mut h);
+            assert_eq!(h.calls, ["pick_save", asked.as_str(), "save", "save"]);
+            assert_eq!(h.saved[0].0, PathBuf::from(target));
+        }
+    }
+
+    #[test]
+    fn a_path_the_dialog_already_asked_about_is_not_asked_again() {
+        let (mut m, mut h) = (model(), FakeHost::default());
+        h.existing.push(PathBuf::from("photo.png"));
+        for name in ["photo.png", "new"] {
+            h.save_answers.push_back(Some(PathBuf::from(name)));
+            update(&mut m, Msg::SaveAs, &mut h);
+        }
+        assert_eq!(h.calls, ["pick_save", "save", "pick_save", "save"]);
+        assert_eq!(h.saved[1].0, PathBuf::from("new.png"));
+    }
+
+    #[test]
     fn open_save_close_during_stroke_end_it() {
         for msg in [
             Msg::Save,
@@ -587,7 +676,6 @@ mod tests {
             Msg::OpenPath(PathBuf::from("a.png")),
             Msg::Open,
             Msg::CloseRequested,
-            Msg::Redo,
         ] {
             let (mut m, mut h) = (model(), FakeHost::default());
             h.discard_answers.push_back(true);
@@ -694,6 +782,12 @@ mod tests {
             }
             fn confirm_discard(&mut self, _: bool) -> bool {
                 true
+            }
+            fn confirm_overwrite(&mut self, _: bool, _: &Path) -> bool {
+                false
+            }
+            fn exists(&mut self, p: &Path) -> bool {
+                self.inner.exists(p)
             }
             fn load(&mut self, p: &Path) -> Result<DynamicImage> {
                 self.inner.load(p)

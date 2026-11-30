@@ -26,6 +26,7 @@ struct HostLog {
     open_answers: VecDeque<PathBuf>,
     save_answers: VecDeque<PathBuf>,
     discard_answers: VecDeque<bool>,
+    existing: Vec<PathBuf>,
     saved: Vec<(PathBuf, RgbaImage)>,
 }
 
@@ -46,6 +47,14 @@ impl Host for FakeHost {
         let mut log = self.0.borrow_mut();
         log.calls.push("confirm".into());
         log.discard_answers.pop_front().unwrap_or(false)
+    }
+    fn confirm_overwrite(&mut self, _zh: bool, p: &Path) -> bool {
+        let mut log = self.0.borrow_mut();
+        log.calls.push(format!("overwrite {}", p.display()));
+        false
+    }
+    fn exists(&mut self, p: &Path) -> bool {
+        self.0.borrow().existing.iter().any(|e| e == p)
     }
     fn load(&mut self, p: &Path) -> Result<DynamicImage> {
         self.0
@@ -237,7 +246,11 @@ impl Rig {
     }
     /// What the platform does between event batches.
     fn idle(&mut self) -> bool {
-        self.app.background_poll_interval().is_some() && self.app.background_tick()
+        let mut redraw = false;
+        while self.app.background_poll_interval().is_some() {
+            redraw |= self.app.background_tick();
+        }
+        redraw
     }
     fn focus(&mut self, gained: bool) -> bool {
         self.app.event(PlatformEvent::FocusChanged {
@@ -762,8 +775,10 @@ fn closing_is_vetoed_by_unsaved_work_and_accepted_otherwise() {
     assert!(!rig.close(), "the user kept the document");
     assert_eq!(rig.calls(), ["confirm"]);
     assert!(!rig.requests().contains(&WindowRequest::Close));
+    rig.idle();
     rig.log.borrow_mut().discard_answers.push_back(true);
     assert!(rig.close(), "the user discarded it");
+    rig.idle();
 
     // Vetoing mid-stroke ends the stroke.
     rig.press(rig.at((300.0, 300.0)));
@@ -802,6 +817,7 @@ fn save_shortcuts_use_the_dialog_until_the_target_is_confirmed() {
     rig.idle();
     rig.stroke(&[(50.0, 50.0), (60.0, 50.0)]);
     rig.ctrl("s"); // cancelled dialog
+    rig.idle();
     assert_eq!(rig.calls(), ["load a.png", "pick_save"]);
     rig.log.borrow_mut().calls.clear();
     rig.log
@@ -809,6 +825,7 @@ fn save_shortcuts_use_the_dialog_until_the_target_is_confirmed() {
         .save_answers
         .push_back(PathBuf::from("b.png"));
     rig.ctrl("s");
+    rig.idle();
     assert_eq!(rig.calls(), ["pick_save", "save b.png"]);
     assert_eq!(rig.log.borrow().saved[0].1.get_pixel(55, 50).0, RED);
     rig.log.borrow_mut().calls.clear();
@@ -818,6 +835,109 @@ fn save_shortcuts_use_the_dialog_until_the_target_is_confirmed() {
     rig.log.borrow_mut().calls.clear();
     rig.ctrl_shift("S");
     assert_eq!(rig.calls(), ["pick_save"], "Save as always asks");
+}
+
+/// Input for the window behind a modal dialog is replayed as soon as the dialog closes.
+#[test]
+fn input_queued_behind_a_dialog_is_ignored() {
+    for answer in [Some("a.png"), None] {
+        let mut rig = Rig::new((1000.0, 700.0), 1.0);
+        rig.log
+            .borrow_mut()
+            .open_answers
+            .extend(answer.map(PathBuf::from));
+        rig.ctrl("o");
+        let (doc, view) = (rig.doc(), rig.app.model.view);
+        let calls = rig.calls();
+        let middle = rig.at((50.0, 50.0));
+        rig.press(middle);
+        rig.drag_to(rig.at((90.0, 50.0)));
+        rig.release(rig.at((90.0, 50.0)));
+        rig.wheel(1.0, true, middle);
+        rig.ctrl("s");
+        rig.drop_file("b.png");
+        assert!(!rig.close());
+        assert!(rig.doc() == doc);
+        assert!(!rig.app.model.doc.is_modified() && !rig.app.model.doc.can_undo());
+        assert_eq!(rig.app.model.view, view);
+        assert_eq!(rig.calls(), calls);
+
+        // Once the queue is empty everything works again, without any further polling.
+        rig.idle();
+        assert_eq!(rig.app.background_poll_interval(), None);
+        assert_eq!(rig.calls(), calls, "the queued drop was not kept");
+        rig.stroke(&[(50.0, 50.0), (90.0, 50.0)]);
+        assert_eq!(rig.doc_px(70, 50), RED);
+    }
+}
+
+#[test]
+fn a_vetoed_close_ignores_queued_input_but_not_the_next_close() {
+    let mut rig = Rig::new((1000.0, 700.0), 1.0);
+    rig.stroke(&[(50.0, 50.0), (60.0, 50.0)]);
+    assert!(!rig.close());
+    assert!(!rig.close());
+    assert_eq!(
+        rig.calls(),
+        ["confirm"],
+        "a queued second close asks nothing"
+    );
+    let doc = rig.doc();
+    rig.press(rig.at((200.0, 200.0)));
+    rig.release(rig.at((200.0, 200.0)));
+    assert!(rig.doc() == doc);
+    rig.idle();
+    rig.log.borrow_mut().discard_answers.push_back(true);
+    assert!(rig.close());
+}
+
+#[test]
+fn a_dialog_releases_whatever_was_held() {
+    let mut rig = Rig::new((1000.0, 700.0), 1.0);
+    rig.space(true);
+    rig.ctrl("o");
+    rig.space(false); // a release is never swallowed
+    rig.idle();
+    rig.stroke(&[(50.0, 50.0), (90.0, 50.0)]);
+    assert_eq!(rig.doc_px(70, 50), RED, "Space is not stuck");
+    let done = rig.doc();
+    rig.press(rig.at((300.0, 200.0)));
+    rig.ctrl_shift("S");
+    let after_press = rig.doc();
+    rig.idle();
+    rig.drag_to(rig.at((500.0, 400.0)));
+    assert!(rig.doc() == after_press, "the drag ended with the dialog");
+    assert!(after_press != done);
+}
+
+#[test]
+fn a_silent_save_does_not_block_input() {
+    let mut rig = Rig::new((1000.0, 700.0), 1.0);
+    rig.log
+        .borrow_mut()
+        .save_answers
+        .push_back(PathBuf::from("b.png"));
+    rig.ctrl("s");
+    rig.idle();
+    rig.ctrl("s");
+    assert_eq!(rig.calls(), ["pick_save", "save b.png", "save b.png"]);
+    assert_eq!(rig.app.background_poll_interval(), None);
+}
+
+#[test]
+fn saving_never_replaces_a_file_the_dialog_did_not_ask_about() {
+    let mut rig = Rig::new((1000.0, 700.0), 1.0);
+    rig.log
+        .borrow_mut()
+        .existing
+        .push(PathBuf::from("photo.png"));
+    rig.log
+        .borrow_mut()
+        .save_answers
+        .push_back(PathBuf::from("photo"));
+    rig.ctrl("s");
+    assert_eq!(rig.calls(), ["pick_save", "overwrite photo.png"]);
+    assert!(rig.log.borrow().saved.is_empty());
 }
 
 #[test]
@@ -844,9 +964,10 @@ fn toolbar_clicks_run_their_commands() {
     let mut rig = Rig::new((1000.0, 700.0), 1.5);
     let names = ["open", "save", "save-as", "fit", "lang"];
     let centres: Vec<_> = (0..names.len()).map(|i| rig.button_centre(i)).collect();
-    rig.click(centres[0]);
-    rig.click(centres[1]);
-    rig.click(centres[2]);
+    for centre in &centres[..3] {
+        rig.click(*centre);
+        rig.idle(); // each of them opened a dialog
+    }
     assert_eq!(rig.calls(), ["pick_open", "pick_save", "pick_save"]);
     rig.wheel(32.0, true, (300.0, 300.0));
     let fitted = ViewTransform::fit((1080, 720), rig.app.model.viewport);

@@ -7,6 +7,8 @@ pub mod chrome;
 pub mod contracts;
 pub mod host;
 pub mod model;
+#[cfg(windows)]
+pub mod native_window;
 pub mod strings;
 pub mod update;
 pub mod view;
