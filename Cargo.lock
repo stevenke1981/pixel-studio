@@ -6801,7 +6801,6 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "arboard",
- "base64 0.22.1",
  "chrono",
  "dirs",
  "i-slint-backend-testing",
@@ -6812,11 +6811,10 @@ dependencies = [
  "slint",
  "slint-build",
  "studio-core",
+ "studio-editor",
  "sys-locale",
  "tempfile",
- "winreg",
  "winresource",
- "xcap",
 ]
 
 [[package]]
@@ -6854,6 +6852,21 @@ dependencies = [
  "ureq",
  "walkdir",
  "webp",
+]
+
+[[package]]
+name = "studio-editor"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "image",
+ "serde",
+ "serde_json",
+ "studio-core",
+ "tempfile",
+ "winreg",
+ "xcap",
 ]
 
 [[package]]

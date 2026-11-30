@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/studio-core",
+    "crates/studio-editor",
     "crates/studio-cli",
     "crates/studio-app",
 ]

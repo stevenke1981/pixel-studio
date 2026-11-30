@@ -15,10 +15,10 @@ ui-testing = []
 [dependencies]
 anyhow.workspace = true
 arboard.workspace = true
-base64.workspace = true
 chrono.workspace = true
 image.workspace = true
 studio-core = { path = "../studio-core" }
+studio-editor = { path = "../studio-editor" }
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -30,8 +30,6 @@ slint = { version = "1.18.1", default-features = false, features = ["std", "comp
 # Windows: the software renderer's partial (damage-region) presentation leaves parts of
 # the window unpainted/transparent on some systems, so Skia is used there.
 slint = { version = "1.18.1", default-features = false, features = ["renderer-skia"] }
-winreg = "0.56"
-xcap = { version = "0.9.6", default-features = false }
 
 [build-dependencies]
 slint-build = "1.18.1"
