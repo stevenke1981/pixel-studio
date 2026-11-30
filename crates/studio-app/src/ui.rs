@@ -4402,11 +4402,11 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
             );
             return;
         }
-        "shell-register" | "shell-unregister" => {
-            let r = if a == "shell-register" {
-                shell::register(zh)
-            } else {
-                shell::unregister()
+        "shell-register" | "shell-unregister" | "shell-default" => {
+            let r = match a {
+                "shell-register" => shell::register(zh),
+                "shell-default" => shell::set_default(zh),
+                _ => shell::unregister(),
             };
             ui.set_status(r.unwrap_or_else(|e| e.to_string()).into());
             action(ui, st, "refresh-shell");

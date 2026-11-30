@@ -4,7 +4,9 @@
 //!
 //! Registration never changes the user's default app: on Windows it adds verbs under
 //! `SystemFileAssociations` and an `OpenWithProgids` entry; on Linux it only lists MIME
-//! types in the .desktop file. Setting Pixel Studio as default is an opt-in installer task.
+//! types in the .desktop file. Becoming the default PNG/JPEG app is a separate opt-in
+//! ([`set_default`]): Windows only lets the user change it, so we declare our capabilities
+//! and open the Default apps page; Linux uses `xdg-mime`.
 
 #![allow(dead_code)]
 
@@ -15,6 +17,9 @@ pub const PROG_ID: &str = "PixelStudio.Image";
 pub const EXE_NAME: &str = "pixel-studio.exe";
 
 pub const EXTENSIONS: &[&str] = studio_core::SupportedFormat::all_extensions();
+
+/// MIME types offered by [`set_default`] (.png, .jpg, .jpeg).
+pub const DEFAULT_MIME_TYPES: &[&str] = &["image/png", "image/jpeg"];
 
 pub fn mime_types() -> Vec<&'static str> {
     studio_core::SupportedFormat::all_mime_types()
@@ -39,6 +44,21 @@ fn zh_label(id: &str) -> &'static str {
 pub struct RegKey {
     pub path: String,
     pub values: Vec<(String, String)>,
+}
+
+/// Key listing apps for Settings > Default apps; a sibling of `base` (…\Classes).
+/// Shared with every other app: only ever add or remove our own value.
+pub fn windows_registered_apps(base: &str) -> String {
+    let parent = base.rsplit_once('\\').map_or("", |(p, _)| p);
+    format!(r"{parent}\RegisteredApplications")
+}
+
+/// Settings page listing the file types of the per-user registered app.
+pub fn windows_default_apps_uri() -> String {
+    format!(
+        "ms-settings:defaultapps?registeredAppUser={}",
+        APP_NAME.replace(' ', "%20")
+    )
 }
 
 /// `zh`: use Traditional Chinese verb labels.
@@ -99,6 +119,35 @@ pub fn windows_keys(exe: &str, base: &str, zh: bool) -> Vec<RegKey> {
             .map(|e| (format!(".{e}"), String::new()))
             .collect(),
     });
+    // Lists Pixel Studio under Settings > Default apps; the user still makes the choice.
+    let caps = format!(r"{app}\Capabilities");
+    keys.push(RegKey {
+        path: caps.clone(),
+        values: vec![
+            ("ApplicationName".into(), APP_NAME.into()),
+            (
+                "ApplicationDescription".into(),
+                if zh {
+                    "圖片編輯器"
+                } else {
+                    "Image editor"
+                }
+                .into(),
+            ),
+            ("ApplicationIcon".into(), format!("{exe},0")),
+        ],
+    });
+    keys.push(RegKey {
+        path: format!(r"{caps}\FileAssociations"),
+        values: EXTENSIONS
+            .iter()
+            .map(|e| (format!(".{e}"), PROG_ID.into()))
+            .collect(),
+    });
+    keys.push(RegKey {
+        path: windows_registered_apps(base),
+        values: vec![(APP_NAME.into(), caps)],
+    });
     keys
 }
 
@@ -150,7 +199,59 @@ mod win {
                 let _ = k.delete_value(PROG_ID);
             }
         }
+        if let Ok(k) = hkcu.open_subkey_with_flags(windows_registered_apps(base), KEY_ALL_ACCESS) {
+            let _ = k.delete_value(APP_NAME);
+        }
         Ok(())
+    }
+
+    /// Tell Explorer that associations changed (SHCNE_ASSOCCHANGED, SHCNF_IDLIST).
+    pub fn notify_assoc_changed() {
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHChangeNotify(
+                event: i32,
+                flags: u32,
+                item1: *const std::ffi::c_void,
+                item2: *const std::ffi::c_void,
+            );
+        }
+        unsafe { SHChangeNotify(0x0800_0000, 0, std::ptr::null(), std::ptr::null()) }
+    }
+
+    pub fn open_uri(uri: &str) -> std::io::Result<()> {
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                verb: *const u16,
+                file: *const u16,
+                params: *const u16,
+                dir: *const u16,
+                show: i32,
+            ) -> isize;
+        }
+        const SW_SHOWNORMAL: i32 = 1;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (verb, file) = (wide("open"), wide(uri));
+        let r = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // Values above 32 mean success.
+        if r > 32 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "ShellExecuteW failed ({r}): {uri}"
+            )))
+        }
     }
 
     pub fn exists(base: &str) -> bool {
@@ -515,6 +616,7 @@ pub fn register(zh: bool) -> std::io::Result<String> {
     #[cfg(windows)]
     {
         win::apply(&exe, WIN_BASE, zh)?;
+        win::notify_assoc_changed();
         Ok(format!(
             "Explorer context menu and Open With registered under HKCU\\{WIN_BASE} for {exe}"
         ))
@@ -550,6 +652,7 @@ pub fn unregister() -> std::io::Result<String> {
     #[cfg(windows)]
     {
         win::remove(WIN_BASE)?;
+        win::notify_assoc_changed();
         Ok("Explorer context menu and Open With entries removed".into())
     }
     #[cfg(target_os = "macos")]
@@ -568,6 +671,47 @@ pub fn unregister() -> std::io::Result<String> {
             &[&h.join(".local/share/applications").display().to_string()],
         );
         Ok("Linux file-manager integration removed".into())
+    }
+}
+
+/// Register, then make Pixel Studio the default PNG/JPEG app as far as the OS allows.
+pub fn set_default(zh: bool) -> std::io::Result<String> {
+    register(zh)?;
+    #[cfg(windows)]
+    {
+        win::open_uri(&windows_default_apps_uri())?;
+        Ok(if zh {
+            "已登錄。請在 Windows 設定中為 .png、.jpg、.jpeg 選擇 Pixel Studio。"
+        } else {
+            "Registered. In Windows Settings, choose Pixel Studio for .png, .jpg and .jpeg."
+        }
+        .into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(if zh {
+            "請在 Finder 對 PNG／JPEG 檔按「取得資訊」→「打開檔案的應用程式」→「全部更改」。"
+        } else {
+            "In Finder: Get Info on a PNG/JPEG, choose Pixel Studio under Open with, then Change All."
+        }
+        .into())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let ok = std::process::Command::new("xdg-mime")
+            .args(["default", "pixel-studio.desktop"])
+            .args(DEFAULT_MIME_TYPES)
+            .status()?
+            .success();
+        if !ok {
+            return Err(std::io::Error::other("xdg-mime default failed"));
+        }
+        Ok(if zh {
+            "已設為 PNG／JPEG 預設程式。"
+        } else {
+            "Pixel Studio is now the default app for PNG and JPEG."
+        }
+        .into())
     }
 }
 
@@ -625,6 +769,27 @@ mod tests {
         // never touches the default handler of .png
         assert!(!keys.iter().any(|k| k.path == r"Software\Classes\.png"));
         find(r"Software\Classes\Applications\pixel-studio.exe\SupportedTypes");
+        // listed under Settings > Default apps
+        let caps = r"Software\Classes\Applications\pixel-studio.exe\Capabilities";
+        find(caps);
+        let assoc = find(&format!(r"{caps}\FileAssociations"));
+        for e in [".png", ".jpg", ".jpeg"] {
+            assert!(assoc.values.contains(&(e.into(), PROG_ID.into())), "{e}");
+        }
+        assert_eq!(
+            find(r"Software\RegisteredApplications").values,
+            vec![(APP_NAME.to_string(), caps.to_string())]
+        );
+        // the shared key must never be deleted as a whole
+        assert!(
+            !windows_roots(WIN_BASE)
+                .iter()
+                .any(|r| r.ends_with("RegisteredApplications"))
+        );
+        assert_eq!(
+            windows_default_apps_uri(),
+            "ms-settings:defaultapps?registeredAppUser=Pixel%20Studio"
+        );
         let zh = windows_keys("x", WIN_BASE, true);
         assert!(
             zh.iter()
@@ -695,8 +860,15 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(v, r#""C:\x\pixel-studio.exe" --edit "%1""#);
+        let apps = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey_with_flags(windows_registered_apps(base), winreg::enums::KEY_ALL_ACCESS)
+            .unwrap();
+        assert!(apps.get_value::<String, _>(APP_NAME).is_ok());
+        apps.set_value("Other App", &"keep").unwrap();
         win::remove(base).unwrap();
         assert!(!win::exists(base));
+        assert!(apps.get_value::<String, _>(APP_NAME).is_err());
+        assert!(apps.get_value::<String, _>("Other App").is_ok());
         let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
             .delete_subkey_all(r"Software\PixelStudioTest");
     }

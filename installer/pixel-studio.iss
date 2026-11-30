@@ -51,12 +51,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 chinesetraditional.GroupIntegration=整合：
 chinesetraditional.TaskShell=在檔案總管右鍵選單加入「用 Pixel Studio 編輯／開啟」
 chinesetraditional.TaskAssoc=加入圖片的「開啟檔案」清單（PNG、JPEG、JFIF、WebP、GIF、BMP、ICO、TIFF；不變更預設程式）
-chinesetraditional.TaskDefault=將 Pixel Studio 設為 PNG 與 WebP 的預設程式
+chinesetraditional.TaskDefault=設為 PNG、JPEG 的預設程式（安裝後開啟 Windows 設定供您確認）
 chinesetraditional.ImageType=Pixel Studio 圖片
 english.GroupIntegration=Integration:
 english.TaskShell=Add "Edit / Open with Pixel Studio" to the Explorer right-click menu
 english.TaskAssoc=Add Pixel Studio to "Open with" for images (PNG, JPEG, JFIF, WebP, GIF, BMP, ICO, TIFF; keeps your default app)
-english.TaskDefault=Make Pixel Studio the default app for PNG and WebP
+english.TaskDefault=Make default for PNG and JPEG (opens Windows Settings after setup for you to confirm)
 english.ImageType=Pixel Studio Image
 
 [Tasks]
@@ -104,12 +104,13 @@ Root: HKA; Subkey: "Software\Classes\.tif\OpenWithProgids"; ValueType: string; V
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".tif"; ValueData: ""; Tasks: assoc setdefault
 Root: HKA; Subkey: "Software\Classes\.tiff\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc setdefault
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".tiff"; ValueData: ""; Tasks: assoc setdefault
-; Opt-in default handler. Windows 10/11 may still ask the user to confirm in Settings.
-Root: HKA; Subkey: "Software\Classes\.png"; ValueType: string; ValueName: ""; ValueData: "{#ProgId}"; Flags: uninsdeletevalue; Tasks: setdefault
-Root: HKA; Subkey: "Software\Classes\.webp"; ValueType: string; ValueName: ""; ValueData: "{#ProgId}"; Flags: uninsdeletevalue; Tasks: setdefault
+; The default handler values (Software\Classes\.png etc.) are deliberately not written: Windows 10/11
+; ignores them once the user has chosen an app, and uninstalling would delete the previous value.
 
 [Run]
 Filename: "{app}\{#AppExe}"; Parameters: "--register-shell"; Flags: runhidden waituntilterminated; Tasks: contextmenu; StatusMsg: "{cm:TaskShell}"
+; Opt-in: declares capabilities for the current user and opens Settings > Default apps.
+Filename: "{app}\{#AppExe}"; Parameters: "--set-default"; Flags: nowait skipifsilent runasoriginaluser; Tasks: setdefault
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

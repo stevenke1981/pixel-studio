@@ -32,6 +32,17 @@
 - 選擇「裁切」工具，在調整面板選擇矩形、圓形或自訂外框；自訂外框按住滑鼠拖曳，放開後自動閉合。選擇保留或移除選取內容，按 Enter 或「套用裁切」。移除的像素變為透明；保留非矩形範圍會縮至外接範圍並使外側透明。遮罩裁切會合併可見圖層，復原可還原圖層。要保留透明區域，請匯出 PNG 等支援透明度的格式。
 - 在工具列選擇「膠帶貼紙筆刷」，從工具面板選擇 10 種花樣及寬度，再拖曳貼上。每一筆都是獨立圖層，可移動、調整透明度或復原。膠帶為半透明裝飾，遮蓋敏感資料請使用打碼工具。
 
+## v0.5.0：專業修圖、選區馬賽克、多圖 C2PA、PNG／JPEG 檔案關聯
+
+- **專業修圖套件**：直方圖、色階、陰影／亮部、8 種調色風格、10 種混合模式、漸層／魔術棒／仿製印章、去背、自動裁邊、卡片框與風格化特效（見上方）。
+- **選區馬賽克、形狀裁切與膠帶貼紙筆刷**。
+- **可收合側欄（F4）與專注模式（Tab）**：側欄可收成 46px 圖示列，會記住狀態；Tab 暫時隱藏工具欄與側欄。
+- **多圖 C2PA**：在 C2PA 對話框一次選多張圖加入或移除憑證，輸出到新資料夾，不覆寫原檔。
+- **PNG／JPEG 檔案關聯**：Pixel Studio 會出現在 Windows「設定 → 應用程式 → 預設應用程式」，可由安裝程式、設定分頁或 `pixel-studio --set-default` 開啟該頁（見「右鍵選單與檔案關聯」）。
+- 新增 JFIF 格式，儲存／另存可選擇格式。
+
+詳見 [v0.5.0 發行說明與限制](https://github.com/stevenke1981/pixel-studio/blob/v0.5.0/docs/releases/v0.5.0.zh-TW.md)。
+
 ## v0.4.1：單框刪除與編輯資料保護
 
 自動／手動打碼框可逐一選取、刪除及復原，勾選套用與單框編輯分開；同時修正未儲存保護、原子寫入、手勢取消及過期 OCR 結果。詳見 [繁中發行說明與使用限制](https://github.com/stevenke1981/pixel-studio/blob/v0.4.1/docs/releases/v0.4.1.zh-TW.md)。新增功能的 Windows 原生滑鼠／鍵盤與 GUI 匯出尚未完整驗收，測試後端及 CI 截圖不等同原生操作驗收。
@@ -129,14 +140,17 @@ studio-cli [--json] c2pa-info 輸入.jpg
 studio-cli [--json] c2pa-remove-file 輸入.jpg 輸出.jpg
 studio-cli [--json] c2pa-add 輸入資料夾 輸出資料夾 [--title 標題] [--creator 作者]
 studio-cli [--json] c2pa-remove 輸入資料夾 輸出資料夾
+studio-cli [--json] c2pa-add-files 檔案或資料夾... [--new-folder] [--output-dir 資料夾] [--title 標題] [--creator 作者]
+studio-cli [--json] c2pa-remove-files 檔案或資料夾... [--new-folder] [--output-dir 資料夾]
 studio-cli [--json] batch 輸入資料夾 輸出資料夾 --format webp [--max-width 1920] [--watermark-text 浮水印]
 studio-cli [--json] gif 輸入資料夾 輸出.gif [--delay-ms 120]
 ```
 
 ## 右鍵選單與檔案關聯
 
-- 安裝程式可勾選：右鍵選單、加入「開啟檔案」清單（預設勾選，不變更預設程式）、設為 PNG/WebP 預設程式（預設不勾）、桌面捷徑。
-- 免安裝版：執行 `pixel-studio --register-shell`（只寫入目前使用者，Windows 用 HKCU），移除用 `--unregister-shell`。
+- 安裝程式可勾選：右鍵選單、加入「開啟檔案」清單（預設勾選，不變更預設程式）、設為 PNG／JPEG 預設程式（預設不勾）、桌面捷徑。
+- **設為 PNG／JPEG 預設程式**：勾選上述安裝選項、在「設定」分頁按「設為 PNG／JPEG 預設程式…」，或執行 `pixel-studio --set-default`。Windows 會開啟「預設應用程式 → Pixel Studio」，請為 `.png`、`.jpg`、`.jpeg` 選擇 Pixel Studio；Windows 規定這一步須由使用者確認，程式不會強制改寫。Linux 使用 `xdg-mime`；macOS 請在 Finder「取得資訊」中變更。
+- 免安裝版：執行 `pixel-studio --register-shell`（只寫入目前使用者，Windows 用 HKCU），移除用 `--unregister-shell`。登錄會記錄執行檔位置，搬移後請重新執行一次。
 - Linux：建立 `.desktop`（開啟方式）、Nautilus 指令碼、Dolphin 服務選單、Nemo 動作。macOS：Finder 快速動作，`.app` 也宣告了圖片文件類型。
 - 參數：`pixel-studio [--edit|--view] 檔案`
 
