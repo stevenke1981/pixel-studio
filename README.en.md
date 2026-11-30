@@ -32,6 +32,14 @@ Downloads: [Releases](https://github.com/stevenke1981/pixel-studio/releases)
 - Select the Crop tool and choose a rectangle, circle, or freehand outline in the Adjust panel. Drag a freehand outline and release to close it. Choose whether to keep or remove the selected content, then press Enter or Apply crop. Removed pixels become transparent; keeping a nonrectangular selection trims to its bounds and makes the outside transparent. Masked crops flatten visible layers, which Undo restores. Export to PNG or another transparency-capable format to preserve transparency.
 - Select the Tape sticker brush, choose one of ten patterns and a width in the Tools panel, and drag to apply it. Each stroke is a separate editable layer that can be moved, adjusted, or undone. Tape is translucent decoration; use the redaction tool to conceal sensitive information.
 
+## v0.6.0: one-click C2PA removal, movable C2PA dialog
+
+- **One-click C2PA removal** in the top bar, floating quick toolbar, Tools menu and C2PA dialog. Saves `name_no_c2pa.ext` next to the original with no dialog and never overwrites (`_2`, `_3` on name clashes). "Write C2PA on save" is then turned off so the next save does not sign the image again. The copy comes from the source file, without unsaved edits.
+- **Draggable C2PA dialog**: move it by its header, double-click to recentre; the header and Close button stay visible and the raw JSON is collapsed by default.
+- **The window stays on screen**: if it opens past the right or bottom edge of the work area it is moved back.
+
+See the [v0.6.0 release notes and limitations](https://github.com/stevenke1981/pixel-studio/blob/v0.6.0/docs/releases/v0.6.0.zh-TW.md) (Traditional Chinese).
+
 ## v0.5.0: pro editing, selection mosaic, multi-image C2PA, PNG/JPEG file associations
 
 - **Pro image suite**: histogram, levels, shadows/highlights, 8 color looks, 10 blend modes, gradient / magic wand / clone stamp, cutout, auto trim, card framing and stylize effects (see above).

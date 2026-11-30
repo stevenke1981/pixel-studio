@@ -150,6 +150,7 @@ I = {
  "clear-boxes": '<path d="M4 7h16M10 3h4M6 7l1 13h10l1-13"/><rect x="9.5" y="11" width="5" height="5"/>',
  "keyword": glass + '<path d="M8 9h5M8 12h3.5"/>',
  "c2pa": '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M14.5 10a3 3 0 1 0 0 4"/>',
+ "c2pa-remove": '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9.3 9.3l5.4 5.4M14.7 9.3l-5.4 5.4"/>',
  "gif": frame + '<path d="M10 9.5H8a1 1 0 0 0-1 1v3a1 1 0 0 0 1 1h2v-2.5H9M12.5 9.5v5M15.5 14.5v-5H18M15.5 12h2"/>',
  "panorama": '<path d="M2.5 6.5c6.3 2 12.7 2 19 0v11c-6.3-2-12.7-2-19 0z"/><path d="M6 14l3-3 3 3 2-2 3 3"/>',
  "keyboard": '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M7 14h10"/>',
