@@ -573,6 +573,11 @@ export component AppWindow inherits Window {
     in-out property <bool> c2pa-open;
     in property <bool> c2pa-present;
     in property <string> c2pa-raw;
+    // Room for optional top-bar buttons. Set from a change handler: binding it to the width
+    // would make the layout depend on itself.
+    property <bool> wide: true;
+    changed width => { root.wide = root.width >= 1000px; }
+    in property <string> c2pa-strip-result; // outcome of the latest one-click removal
     in property <bool> has-source;
     in-out property <string> c2pa-in; in-out property <string> c2pa-out;
     in property <string> c2pa-batch-text;
@@ -694,6 +699,7 @@ export component AppWindow inherits Window {
         { label: T.t("貼圖", "Stickers"), act: "tab:3", enabled: true, icon: @image-url("icons/tab-stickers.svg") },
         { label: T.t("自動打碼", "Auto redact"), act: "tab:4", enabled: true, icon: @image-url("icons/tab-redact.svg") },
         { label: T.t("C2PA 內容憑證…", "C2PA content credentials…"), act: "c2pa-dialog", enabled: true, icon: @image-url("icons/c2pa.svg") },
+        { label: T.t("一鍵移除 C2PA", "Remove C2PA (clean copy)"), act: "c2pa-strip", enabled: root.has-source, icon: @image-url("icons/c2pa-remove.svg") },
         { sep: true },
         { label: T.t("轉換圖片檔案…", "Convert image file…"), act: "convert-file", enabled: true, key: "Ctrl+Shift+C", icon: @image-url("icons/swap.svg") },
         { label: T.t("批次轉檔", "Batch convert"), act: "tab:6", enabled: true, icon: @image-url("icons/tab-batch.svg") },
@@ -817,6 +823,7 @@ export component AppWindow inherits Window {
                 IBtn { icon: @image-url("icons/save-as.svg"); tip: T.t("另存新檔 (Ctrl+Shift+S)", "Save as (Ctrl+Shift+S)"); clicked => { root.action("save-as"); } }
                 IBtn { icon: @image-url("icons/export.svg"); tip: T.t("匯出 / 轉檔複本 (Ctrl+E)", "Export converted copy (Ctrl+E)"); clicked => { root.action("export"); } }
                 IBtn { icon: @image-url("icons/swap.svg"); tip: T.t("轉換圖片檔案… (Ctrl+Shift+C)", "Convert image file… (Ctrl+Shift+C)"); clicked => { root.action("convert-file"); } }
+                if root.wide: IBtn { icon: @image-url("icons/c2pa-remove.svg"); tip: T.t("一鍵移除 C2PA（另存無憑證複本）", "Remove C2PA (saves a clean copy)"); enabled: root.has-source; clicked => { root.action("c2pa-strip"); } }
                 IBtn { icon: @image-url("icons/project-open.svg"); tip: T.t("開啟專案", "Open project"); clicked => { root.action("open-project"); } }
                 IBtn { icon: @image-url("icons/project-save.svg"); tip: T.t("儲存專案", "Save project"); clicked => { root.action("save-project"); } }
                 Rectangle { width: 1px; background: #dde2e8; }
@@ -1070,12 +1077,14 @@ export component AppWindow inherits Window {
                         IBtn { icon: @image-url("icons/save-as.svg"); size: 28px; tip: T.t("另存新檔 (Ctrl+Shift+S)", "Save as (Ctrl+Shift+S)"); clicked => { root.action("save-as"); } }
                         IBtn { icon: @image-url("icons/copy.svg"); size: 28px; tip: T.t("複製影像或選取區 (Ctrl+C)", "Copy image or selection (Ctrl+C)"); clicked => { root.action("copy"); } }
                         IBtn { icon: @image-url("icons/paste.svg"); size: 28px; tip: T.t("貼上為新影像 (Ctrl+V)", "Paste as new image (Ctrl+V)"); clicked => { root.action("paste"); } }
+                        IBtn { icon: @image-url("icons/c2pa-remove.svg"); size: 28px; tip: T.t("一鍵移除 C2PA（另存無憑證複本）", "Remove C2PA (saves a clean copy)"); enabled: root.has-source; clicked => { root.action("c2pa-strip"); } }
                         IBtn { icon: @image-url("icons/tool-mosaic.svg"); size: 28px; tip: T.t("選區馬賽克", "Mosaic selection"); enabled: root.has-selection; clicked => { root.action("mosaic-selection"); } }
                         IBtn { icon: @image-url("icons/crop.svg"); size: 28px; tip: T.t("套用裁切模式 (Enter)", "Apply crop mode (Enter)"); enabled: root.has-selection; clicked => { root.action("crop"); } }
                         IBtn { icon: @image-url("icons/rot-right.svg"); size: 28px; tip: T.t("順時針旋轉 90°", "Rotate 90° clockwise"); clicked => { root.action("rot-right"); } }
-                        IBtn { icon: @image-url("icons/zoom-fit.svg"); size: 28px; tip: T.t("符合視窗 (0)", "Zoom to fit (0)"); clicked => { root.action("zoom-fit"); } }
-                        IBtn { icon: @image-url("icons/zoom-100.svg"); size: 28px; tip: T.t("實際大小 100% (1)", "Actual size 100% (1)"); clicked => { root.action("zoom-100"); } }
-                        IBtn { icon: @image-url("icons/grid.svg"); size: 28px; tip: T.t("切換像素格線 (Ctrl+G，放大 8 倍以上顯示)", "Toggle pixel grid (Ctrl+G, shown at 800%+)"); active: root.grid-on; clicked => { root.action("toggle-grid"); } }
+                        // Also in the top bar: dropped first when the canvas is narrow.
+                        if canvas-area.width >= 480px: IBtn { icon: @image-url("icons/zoom-fit.svg"); size: 28px; tip: T.t("符合視窗 (0)", "Zoom to fit (0)"); clicked => { root.action("zoom-fit"); } }
+                        if canvas-area.width >= 480px: IBtn { icon: @image-url("icons/zoom-100.svg"); size: 28px; tip: T.t("實際大小 100% (1)", "Actual size 100% (1)"); clicked => { root.action("zoom-100"); } }
+                        if canvas-area.width >= 480px: IBtn { icon: @image-url("icons/grid.svg"); size: 28px; tip: T.t("切換像素格線 (Ctrl+G，放大 8 倍以上顯示)", "Toggle pixel grid (Ctrl+G, shown at 800%+)"); active: root.grid-on; clicked => { root.action("toggle-grid"); } }
                         IBtn { icon: root.tb-mode == 1 ? @image-url("icons/float.svg") : @image-url("icons/dock.svg"); size: 28px; tip: root.tb-mode == 1 ? T.t("改為浮動", "Float toolbar") : T.t("停駐到上方", "Dock to top"); clicked => { root.tb-mode = root.tb-mode == 1 ? 0 : 1; root.toolbar-moved(); } }
                         IBtn { icon: @image-url("icons/close.svg"); size: 28px; tip: T.t("隱藏工具列（檢視 > 浮動工具列可再開）", "Hide toolbar (View > Floating toolbar)"); clicked => { root.tb-mode = 2; root.toolbar-moved(); } }
                     }
@@ -1963,37 +1972,78 @@ export component AppWindow inherits Window {
     }
     // ---------------- C2PA dialog
     if root.c2pa-open: Rectangle {
+        // Offset of the card from the window centre, changed by dragging its header.
+        property <length> dx;
+        property <length> dy;
+        property <bool> show-raw;
         background: #0006;
         TouchArea { }
         c2card := Rectangle {
+            // The header can never leave the window, so the card stays draggable.
+            property <length> cx: (root.width - self.width) / 2;
+            property <length> cy: (root.height - self.height) / 2;
+            property <length> min-x: 120px - self.width;
+            property <length> max-x: root.width - 120px;
+            property <length> max-y: max(0px, root.height - c2head.height);
+            x: clamp(self.cx + parent.dx, self.min-x, self.max-x);
+            y: clamp(self.cy + parent.dy, 0px, self.max-y);
             width: min(620px, root.width - 40px);
-            height: min(c2l.preferred-height, root.height - 40px);
+            height: min(c2l.preferred-height + c2head.height, root.height - 40px);
             clip: true;
             background: white;
             border-radius: 8px;
             drop-shadow-blur: 16px;
             drop-shadow-color: #0006;
+            c2head := Rectangle {
+                y: 0px;
+                height: 48px;
+                background: #eef3fa;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+                accessible-role: groupbox;
+                accessible-label: T.t("C2PA 對話框標題列", "C2PA dialog header");
+                c2drag := TouchArea {
+                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                    moved => {
+                        dx = clamp(c2card.x + self.mouse-x - self.pressed-x, c2card.min-x, c2card.max-x) - c2card.cx;
+                        dy = clamp(c2card.y + self.mouse-y - self.pressed-y, 0px, c2card.max-y) - c2card.cy;
+                    }
+                    double-clicked => { dx = 0px; dy = 0px; }
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    Text { text: T.t("C2PA 內容憑證", "C2PA content credentials"); font-size: 16px; font-weight: 600; color: #1f4e8c; vertical-alignment: center; horizontal-stretch: 1; }
+                    Button { text: T.t("關閉", "Close"); clicked => { root.c2pa-open = false; } }
+                }
+            }
             ScrollView {
+                y: c2head.height;
+                height: parent.height - c2head.height;
                 // Never scroll sideways: long paths wrap (char-wrap) inside the card width.
                 content-width: self.visible-width;
                 horizontal-scrollbar-policy: always-off;
                 c2l := VerticalLayout {
                     padding: 16px;
                     spacing: 8px;
-                    HorizontalLayout {
-                        Section { text: T.t("C2PA 內容憑證", "C2PA content credentials"); font-size: 16px; horizontal-stretch: 1; }
-                        Button { text: T.t("關閉", "Close"); clicked => { root.c2pa-open = false; } }
-                    }
                     Rectangle {
                         background: root.c2pa-present ? #e8f5e9 : #f4f6f9;
                         border-radius: 6px;
                         height: c2t.preferred-height + 16px;
                         c2t := Text { x: 8px; width: parent.width - 16px; text: root.c2pa-text; wrap: word-wrap; }
                     }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button { text: T.t("一鍵移除 C2PA", "Remove C2PA (clean copy)"); primary: true; enabled: root.has-source; clicked => { root.action("c2pa-strip"); } }
+                    }
+                    if root.c2pa-strip-result != "": Text { accessible-label: T.t("一鍵移除結果", "Remove C2PA result"); text: root.c2pa-strip-result; wrap: char-wrap; font-size: 11px; }
                     if root.c2pa-raw != "": VerticalLayout {
                         spacing: 4px;
-                        Text { text: T.t("原始 manifest JSON", "Raw manifest JSON"); font-size: 11px; color: #555; }
-                        TextEdit { height: 140px; read-only: true; font-size: 10px; text: root.c2pa-raw; }
+                        // Collapsed by default: the text box is tall and captures the scroll wheel.
+                        CheckBox { text: T.t("顯示原始 manifest JSON", "Show raw manifest JSON"); checked <=> show-raw; }
+                        if show-raw: TextEdit { height: 140px; read-only: true; font-size: 10px; text: root.c2pa-raw; }
                     }
                     Section { text: T.t("單張：加入／移除", "Single image: add / remove"); }
                     GridLayout {

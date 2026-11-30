@@ -6797,7 +6797,7 @@ dependencies = [
 
 [[package]]
 name = "studio-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6821,7 +6821,7 @@ dependencies = [
 
 [[package]]
 name = "studio-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6832,7 +6832,7 @@ dependencies = [
 
 [[package]]
 name = "studio-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ab_glyph",
  "anyhow",

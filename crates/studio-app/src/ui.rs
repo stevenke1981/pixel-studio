@@ -15,9 +15,9 @@ use slint::{
 use studio_core::redact::{RedactStyle, preselect_sensitive, select_by_keyword};
 use studio_core::stickers::{self, CANVAS_PRESETS, StickerCategory, StickerStyle};
 use studio_core::{
-    BatchOptions, BlendMode, C2paAddOptions, C2paManifestDraft, C2paRemovalOptions, ColorLook,
-    ComposeLayer, ConvertOptions, FrameCardOptions, GifOptions, PanoramaMode, PanoramaOptions,
-    ShapeKind, SupportedFormat, TrimMode,
+    BatchOptions, BatchResult, BlendMode, C2paAddOptions, C2paManifestDraft, C2paRemovalOptions,
+    ColorLook, ComposeLayer, ConvertOptions, FrameCardOptions, GifOptions, PanoramaMode,
+    PanoramaOptions, ShapeKind, SupportedFormat, TrimMode,
 };
 
 use crate::doc::{Doc, IRect, Selection, Snapshot, Tool, ToolSettings};
@@ -592,6 +592,30 @@ fn fit_window_to_work_area(
     Some((x, y, w, h))
 }
 
+/// New top-left for a window that fits `work` but hangs over its right or bottom edge;
+/// `None` when nothing needs to move. Only those edges are checked: Windows reports a
+/// few invisible resize-border pixels left of and above a perfectly placed window.
+fn move_into_work_area(
+    pos: (i32, i32),
+    outer: (u32, u32),
+    work: (i32, i32, u32, u32),
+) -> Option<(i32, i32)> {
+    let (wx, wy, ww, wh) = work;
+    if ww == 0 || wh == 0 {
+        return None;
+    }
+    let axis = |p: i32, len: u32, start: i32, avail: u32| {
+        let overhang = i64::from(p) + i64::from(len) - (i64::from(start) + i64::from(avail));
+        if overhang <= 0 {
+            p
+        } else {
+            (i64::from(p) - overhang).max(i64::from(start)) as i32
+        }
+    };
+    let new = (axis(pos.0, outer.0, wx, ww), axis(pos.1, outer.1, wy, wh));
+    (new != pos).then_some(new)
+}
+
 /// The preferred 1400×860 logical size is larger than many screens at high scaling
 /// (2100×1290 physical at 150% on a 1920×1080 monitor), so once the native window
 /// exists, shrink and centre it inside its monitor's work area when needed.
@@ -622,6 +646,13 @@ fn fit_window_to_screen(ui: &AppWindow) {
             fit_window_to_work_area((inner.width, inner.height), min, work)
         {
             ui.window().set_size(slint::PhysicalSize::new(nw, nh));
+            ui.window()
+                .set_position(slint::PhysicalPosition::new(nx, ny));
+        } else if let Ok(pos) = win.outer_position()
+            && let Some((nx, ny)) =
+                move_into_work_area((pos.x, pos.y), (outer.width, outer.height), (x, y, w, h))
+        {
+            // Small enough, but the OS placed it partly off screen.
             ui.window()
                 .set_position(slint::PhysicalPosition::new(nx, ny));
         }
@@ -2006,6 +2037,7 @@ fn load_c2pa_state(ui: &AppWindow, st: &S, path: Option<&Path>) {
     ui.set_c2pa_on_save(info.present);
     ui.set_c2pa_present(info.present);
     ui.set_c2pa_raw(info.raw_json.clone().unwrap_or_default().into());
+    ui.set_c2pa_strip_result("".into());
     ui.set_has_source(path.is_some());
     st.borrow_mut().c2pa_info = info;
     refresh_info(ui, st);
@@ -2302,6 +2334,82 @@ fn c2pa_remove_copy(ui: &AppWindow, st: &S) {
         }
         .into(),
     );
+}
+
+/// One-click "Remove C2PA": write `<stem>_no_c2pa[_<n>].<ext>` next to the source file
+/// without a dialog. Never overwrites anything; the source and the open document stay.
+fn c2pa_strip_one_click(ui: &AppWindow, st: &S) {
+    let (src, zh) = {
+        let s = st.borrow();
+        (s.doc.path.clone(), s.zh)
+    };
+    let report = |text: String| {
+        ui.set_c2pa_strip_result(text.clone().into());
+        ui.set_status(text.into());
+    };
+    let Some(src) = src else {
+        report(tl(
+            zh,
+            "尚未開啟可移除 C2PA 的來源檔。",
+            "No source file loaded for C2PA removal.",
+        ));
+        return;
+    };
+    if !SupportedFormat::from_path(&src).is_some_and(|f| f.supports_c2pa()) {
+        report(tl(
+            zh,
+            "來源檔案格式不支援 C2PA 憑證。",
+            "Source file format does not support C2PA credentials.",
+        ));
+        return;
+    }
+    // An unreadable manifest is still worth removing, so only a clean result stops here.
+    if studio_core::inspect_c2pa(&src).is_ok_and(|i| !i.present) {
+        report(tl(
+            zh,
+            "此檔案沒有 C2PA 內容憑證，不需移除。",
+            "This file has no C2PA manifest to remove.",
+        ));
+        return;
+    }
+    let output_dir = src
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    let summary = studio_core::process_c2pa_removal_batch(
+        std::slice::from_ref(&src),
+        &C2paRemovalOptions { output_dir },
+    );
+    let failed = |e: String| {
+        format!(
+            "{} {e}",
+            tl(zh, "移除 C2PA 失敗：", "Removing C2PA failed:")
+        )
+    };
+    let text = match summary.results.into_iter().next() {
+        Some(BatchResult {
+            output: Some(out),
+            error: None,
+            ..
+        }) => {
+            // Opening a signed file turns this on; leaving it would sign the next save again.
+            ui.set_c2pa_on_save(false);
+            push_recent(ui, st, &out);
+            format!(
+                "{} {}",
+                tl(
+                    zh,
+                    "已移除 C2PA 並另存（原檔保留）：",
+                    "Removed C2PA, original kept. Saved"
+                ),
+                out.display()
+            )
+        }
+        Some(r) => failed(r.error.unwrap_or_default()),
+        None => failed(String::new()),
+    };
+    report(text);
 }
 
 fn refresh_info(ui: &AppWindow, st: &S) {
@@ -4240,6 +4348,10 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
         "refresh-info" => refresh_info(ui, st),
         "c2pa-write" => {
             c2pa_save_copy(ui, st);
+            return;
+        }
+        "c2pa-strip" => {
+            c2pa_strip_one_click(ui, st);
             return;
         }
         "c2pa-remove" => {
@@ -6692,6 +6804,29 @@ mod save_convert_tests {
     }
 
     #[test]
+    fn window_off_screen_is_moved_back() {
+        let work = (0, 0, 1920, 1032);
+        // 1400×860 cascaded to (202, 192): the bottom edge hung below the work area.
+        assert_eq!(
+            move_into_work_area((202, 192), (1416, 899), work),
+            Some((202, 133))
+        );
+        assert_eq!(
+            move_into_work_area((700, 100), (1416, 899), work),
+            Some((504, 100))
+        );
+        assert_eq!(move_into_work_area((202, 100), (1416, 899), work), None);
+        // Invisible resize border left of the screen is not an overhang.
+        assert_eq!(move_into_work_area((-7, 0), (1416, 899), work), None);
+        // Secondary monitor, and a window larger than its work area.
+        assert_eq!(
+            move_into_work_area((2000, 50), (2000, 1200), (1920, 40, 1920, 1000)),
+            Some((1920, 40))
+        );
+        assert_eq!(move_into_work_area((50, 50), (10, 10), (0, 0, 0, 0)), None);
+    }
+
+    #[test]
     fn window_fit_clamps_and_centres_at_150_percent() {
         // 1400×860 @150% = 2100×1290 on 1920×1032 (taskbar) minus a 22×45 frame.
         let work = (0, 0, 1920 - 22, 1032 - 45);
@@ -7263,6 +7398,165 @@ mod save_convert_tests {
             ui.get_c2pa_multi_parent().as_str(),
             one.display().to_string()
         );
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "ui-testing")]
+    fn one_click_c2pa_removal_saves_clean_copies_and_keeps_the_source() {
+        use i_slint_backend_testing::ElementHandle;
+        let (ui, st) = make_test_ui(false);
+        ui.window().set_size(slint::PhysicalSize::new(1400, 860));
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain.png");
+        image::RgbaImage::from_pixel(32, 24, image::Rgba([10, 120, 200, 255]))
+            .save(&plain)
+            .unwrap();
+        let signed = dir.path().join("photo.png");
+        studio_core::write_c2pa_manifest(&plain, &signed, &C2paManifestDraft::default()).unwrap();
+        let original = std::fs::read(&signed).unwrap();
+
+        // Nothing open: reported, nothing written.
+        ui.invoke_action("c2pa-strip".into());
+        assert!(ui.get_status().contains("No source file"));
+
+        open_path(&ui, &st, &signed);
+        assert!(ui.get_c2pa_present() && ui.get_c2pa_on_save());
+        // The floating toolbar and the top bar both offer it.
+        let buttons: Vec<_> =
+            ElementHandle::find_by_accessible_label(&ui, "Remove C2PA (saves a clean copy)")
+                .collect();
+        assert_eq!(buttons.len(), 2);
+        buttons[0].invoke_accessible_default_action();
+        let first = dir.path().join("photo_no_c2pa.png");
+        assert!(!studio_core::inspect_c2pa(&first).unwrap().present);
+        assert!(ui.get_c2pa_strip_result().contains("photo_no_c2pa.png"));
+        assert_eq!(
+            image::open(&first).unwrap().to_rgba8(),
+            image::open(&plain).unwrap().to_rgba8()
+        );
+        // The next save must not sign the image again.
+        assert!(!ui.get_c2pa_on_save());
+        assert_eq!(std::fs::read(&signed).unwrap(), original);
+        assert_eq!(st.borrow().doc.path.as_deref(), Some(signed.as_path()));
+
+        // A second click never overwrites the first copy.
+        let before = std::fs::read(&first).unwrap();
+        buttons[1].invoke_accessible_default_action();
+        assert_eq!(std::fs::read(&first).unwrap(), before);
+        assert!(dir.path().join("photo_no_c2pa_2.png").exists());
+
+        // Unsigned file: reported, no pointless copy.
+        open_path(&ui, &st, &plain);
+        assert_eq!(ui.get_c2pa_strip_result().as_str(), "");
+        ui.invoke_action("c2pa-strip".into());
+        assert!(ui.get_status().contains("no C2PA manifest"));
+        assert!(!dir.path().join("plain_no_c2pa.png").exists());
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "ui-testing")]
+    fn c2pa_dialog_can_be_dragged_and_never_loses_its_header() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let (ui, st) = make_test_ui(false);
+        ui.window().set_size(slint::PhysicalSize::new(1000, 700));
+        st.borrow_mut().doc = Doc::new(200, 120);
+        refresh(&ui, &st);
+        ui.set_c2pa_open(true);
+        let one = |id: &str| {
+            ElementHandle::find_by_element_id(&ui, id)
+                .next()
+                .unwrap_or_else(|| panic!("missing element {id}"))
+        };
+        let pos = || one("AppWindow::c2card").absolute_position();
+        let drag = |dx: f32, dy: f32| {
+            let h = one("AppWindow::c2head").absolute_position();
+            // A visible spot of the header, left of the Close button.
+            let from = slint::LogicalPosition::new((h.x + 100.0).clamp(10.0, 990.0), h.y + 20.0);
+            let to = slint::LogicalPosition::new(from.x + dx, from.y + dy);
+            let button = PointerEventButton::Left;
+            for e in [
+                WindowEvent::PointerMoved { position: from },
+                WindowEvent::PointerPressed {
+                    position: from,
+                    button,
+                },
+                WindowEvent::PointerMoved { position: to },
+                WindowEvent::PointerReleased {
+                    position: to,
+                    button,
+                },
+            ] {
+                ui.window().dispatch_event(e);
+            }
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1000));
+        };
+        let start = pos();
+        let card = one("AppWindow::c2card").size();
+        assert!((start.x - (1000.0 - card.width) / 2.0).abs() < 1.0);
+        drag(-120.0, 60.0);
+        let moved = pos();
+        assert!((moved.x - (start.x - 120.0)).abs() < 1.0, "{moved:?}");
+        assert!((moved.y - (start.y + 60.0)).abs() < 1.0, "{moved:?}");
+
+        // Far off every edge: the header stays inside and the card can come back.
+        drag(0.0, 5000.0);
+        let head = one("AppWindow::c2head");
+        assert!(head.absolute_position().y + head.size().height <= 700.5);
+        drag(0.0, -5000.0);
+        assert!(pos().y.abs() < 0.5);
+        drag(5000.0, 0.0);
+        assert!((pos().x - 880.0).abs() < 1.0, "{:?}", pos());
+        drag(-60.0, 0.0);
+        assert!((pos().x - 820.0).abs() < 1.0, "no dead zone: {:?}", pos());
+
+        // Reopening starts centred again.
+        ui.set_c2pa_open(false);
+        slint::platform::update_timers_and_animations();
+        assert!(
+            ElementHandle::find_by_element_id(&ui, "AppWindow::c2card")
+                .next()
+                .is_none()
+        );
+        ui.set_c2pa_open(true);
+        assert!((pos().x - start.x).abs() < 1.0);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "ui-testing")]
+    fn c2pa_controls_fit_the_minimum_window() {
+        use i_slint_backend_testing::ElementHandle;
+        let (ui, st) = make_test_ui(false);
+        ui.window().set_size(slint::PhysicalSize::new(900, 600));
+        st.borrow_mut().doc = Doc::new(200, 120);
+        refresh(&ui, &st);
+        slint::platform::update_timers_and_animations(); // run the width change handler
+        // Too narrow for the top bar; the floating toolbar still has the button.
+        let label = "Remove C2PA (saves a clean copy)";
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, label).count(),
+            1
+        );
+        let canvas_right = ElementHandle::find_by_element_id(&ui, "AppWindow::canvas-area")
+            .next()
+            .map(|e| e.absolute_position().x + e.size().width)
+            .unwrap();
+        let close =
+            ElementHandle::find_by_accessible_label(&ui, "Hide toolbar (View > Floating toolbar)")
+                .next()
+                .unwrap();
+        assert!(close.absolute_position().x + close.size().width <= canvas_right + 0.5);
+        // The dialog's close button is visible without scrolling.
+        ui.set_c2pa_open(true);
+        let close = ElementHandle::find_by_accessible_label(&ui, "Close")
+            .last()
+            .unwrap();
+        let (p, s) = (close.absolute_position(), close.size());
+        assert!(p.y >= 0.0 && p.y + s.height <= 100.0, "{p:?}");
+        assert!(p.x + s.width <= 900.0);
         ui.hide().unwrap();
     }
 
