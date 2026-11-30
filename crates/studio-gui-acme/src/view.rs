@@ -48,7 +48,7 @@ pub fn view(m: &Model) -> WidgetNode<Msg> {
         .child(row::<Msg>().key("gap-view").width(10.0))
         .child(tool("fit", StrKey::Fit, Msg::FitView, true))
         .child(row::<Msg>().key("toolbar-spacer").flex_1())
-        .child(tool("lang", StrKey::Language, Msg::ToggleLang, true));
+        .child(tool("lang", StrKey::SwitchLanguage, Msg::ToggleLang, true));
 
     let canvas_slot = canvas::<Msg>()
         .key("canvas")

@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use acme_core::{
-    AtlasUpload, Color, GlyphDraw, GlyphFormat, Logical, NodeId, Painter, Point, Rect,
-    TextPrimitive,
+    AtlasUpload, Color, DrawCommand, GlyphDraw, GlyphFormat, Logical, NodeId, Painter, Point, Rect,
+    RectStyle, Scene, TextPrimitive,
 };
 use acme_layout::{LayoutEngine, LayoutNode, LayoutSnapshot, WidgetLayoutContext};
 use acme_text::{
@@ -27,7 +27,7 @@ use acme_widgets::{ButtonState, LabelWrap, WidgetNode, label_align_offset};
 
 use crate::contracts::Msg;
 use crate::model::Model;
-use crate::view::view;
+use crate::view::{view, zoom_text};
 
 /// Text shaping state shared across frames.
 pub struct TextCtx {
@@ -63,6 +63,15 @@ pub fn chrome_theme() -> Theme {
     Theme::dark()
 }
 
+/// Pointer feedback for chrome controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Interaction {
+    pub hovered: Option<NodeId>,
+    pub pressed: Option<NodeId>,
+}
+
+/// Builds the chrome from scratch. The glyph atlas starts empty on every build, so the
+/// emitted scene carries every glyph it draws and depends on no earlier frame.
 pub fn build_chrome(
     m: &Model,
     size: (f32, f32),
@@ -70,6 +79,18 @@ pub fn build_chrome(
     text: &mut TextCtx,
     painter: &mut Painter<'_>,
 ) -> Chrome {
+    build_chrome_with(m, size, scale, Interaction::default(), text, painter)
+}
+
+fn build_chrome_with(
+    m: &Model,
+    size: (f32, f32),
+    scale: f32,
+    interaction: Interaction,
+    text: &mut TextCtx,
+    painter: &mut Painter<'_>,
+) -> Chrome {
+    text.atlas.clear();
     text.atlas.begin_frame();
     let Some(frame) = layout_frame(m, size, scale, text) else {
         return Chrome {
@@ -77,10 +98,162 @@ pub fn build_chrome(
             hits: HitRegistry::default(),
         };
     };
-    paint_frame(&frame, text, painter);
+    paint_frame(&frame, interaction, text, painter);
     Chrome {
         canvas_rect: frame.canvas_rect,
         hits: build_hit_layer(&frame.tree, &frame.layout, &frame.snapshot, frame.window),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cache
+// ---------------------------------------------------------------------------
+
+/// Everything the chrome's pixels and layout depend on.
+#[derive(Debug, PartialEq)]
+struct ChromeKey {
+    size: (f32, f32),
+    scale: f32,
+    zh: bool,
+    status: String,
+    doc: (u32, u32),
+    zoom: String,
+    history: (bool, bool),
+    interaction: Interaction,
+}
+
+impl ChromeKey {
+    fn new(m: &Model, size: (f32, f32), scale: f32, interaction: Interaction) -> Self {
+        Self {
+            size: (clean_extent(size.0), clean_extent(size.1)),
+            scale: clean_scale(scale),
+            zh: m.zh,
+            status: m.status.clone(),
+            doc: (m.doc.width(), m.doc.height()),
+            zoom: zoom_text(m.view.zoom),
+            history: (m.doc.can_undo(), m.doc.can_redo()),
+            interaction,
+        }
+    }
+}
+
+/// Retained chrome drawing, rebuilt only when one of its inputs changes.
+///
+/// The retained commands carry all glyph bitmaps they need in one upload per atlas page,
+/// and [`ChromeCache::replay`] sends them with every frame. AcmeUI gives an application no
+/// way to learn whether a scene reached the renderer, so this is what keeps labels intact
+/// after a dropped scene, a lost device or a replaced renderer.
+#[derive(Default)]
+pub struct ChromeCache {
+    built: Option<(ChromeKey, Chrome)>,
+    commands: Vec<DrawCommand>,
+    builds: u64,
+}
+
+impl ChromeCache {
+    /// Makes the chrome current and returns it.
+    pub fn update(
+        &mut self,
+        m: &Model,
+        size: (f32, f32),
+        scale: f32,
+        interaction: Interaction,
+        text: &mut TextCtx,
+    ) -> &Chrome {
+        let key = ChromeKey::new(m, size, scale, interaction);
+        let current = self.built.take().filter(|(old, _)| *old == key);
+        let entry = current.unwrap_or_else(|| {
+            let mut painter = Painter::new();
+            let chrome = build_chrome_with(m, size, scale, interaction, text, &mut painter);
+            self.commands = painter.finish().commands().to_vec();
+            merge_uploads(&mut self.commands);
+            self.builds += 1;
+            (key, chrome)
+        });
+        &self.built.insert(entry).1
+    }
+
+    /// The chrome of the last [`Self::update`].
+    pub fn chrome(&self) -> Option<&Chrome> {
+        self.built.as_ref().map(|(_, chrome)| chrome)
+    }
+
+    /// Appends the retained drawing to `scene`.
+    pub fn replay(&self, scene: &mut Scene) {
+        for command in &self.commands {
+            scene.push(command.clone());
+        }
+    }
+
+    /// Forces the next update to rebuild.
+    pub fn invalidate(&mut self) {
+        self.built = None;
+    }
+
+    /// How many times the chrome was built.
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+}
+
+/// Replaces the per-glyph uploads by one bounding rectangle per page and format, attached
+/// to the first text command. Every upload becomes its own staging buffer on the GPU path,
+/// so sending one per glyph with every frame would be wasteful.
+fn merge_uploads(commands: &mut [DrawCommand]) {
+    type Group = ((u32, GlyphFormat), Vec<AtlasUpload>);
+    let mut groups: Vec<Group> = Vec::new();
+    for command in commands.iter_mut() {
+        let DrawCommand::Text(text) = command else {
+            continue;
+        };
+        for upload in text.uploads.drain(..) {
+            let id = (upload.page, upload.format);
+            match groups.iter_mut().find(|(other, _)| *other == id) {
+                Some((_, group)) => group.push(upload),
+                None => groups.push((id, vec![upload])),
+            }
+        }
+    }
+    let merged: Vec<AtlasUpload> = groups.into_iter().map(merge_group).collect();
+    let first_text = commands.iter_mut().find_map(|command| match command {
+        DrawCommand::Text(text) => Some(text),
+        _ => None,
+    });
+    if let Some(text) = first_text {
+        text.uploads = merged;
+    }
+}
+
+fn merge_group(((page, format), group): ((u32, GlyphFormat), Vec<AtlasUpload>)) -> AtlasUpload {
+    let bpp = match format {
+        GlyphFormat::Alpha8 => 1,
+        GlyphFormat::Rgba8 => 4,
+    };
+    let (mut lo, mut hi) = ([u32::MAX; 2], [0; 2]);
+    for upload in &group {
+        for axis in 0..2 {
+            lo[axis] = lo[axis].min(upload.origin[axis]);
+            hi[axis] = hi[axis].max(upload.origin[axis] + upload.size[axis]);
+        }
+    }
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    let stride = size[0] as usize * bpp;
+    let mut pixels = vec![0u8; stride * size[1] as usize];
+    for upload in &group {
+        let row_len = upload.size[0] as usize * bpp;
+        let left = (upload.origin[0] - lo[0]) as usize * bpp;
+        let top = (upload.origin[1] - lo[1]) as usize;
+        for (row, src) in upload.pixels.chunks_exact(row_len).enumerate() {
+            let at = (top + row) * stride + left;
+            pixels[at..at + row_len].copy_from_slice(src);
+        }
+    }
+    AtlasUpload {
+        page,
+        origin: lo,
+        size,
+        format,
+        pixels,
     }
 }
 
@@ -256,6 +429,17 @@ fn select_font(zh: bool, fonts: &mut FontSystem) {
     }
 }
 
+/// Font family for a button label. In the English UI only the language button holds CJK
+/// text; it uses the same font as the zh-TW UI instead of whatever the fallback picks.
+fn label_family(label: &str, fonts: &mut FontSystem) -> String {
+    if label.is_ascii() || fonts.default_family().is_some() {
+        return TextStyle::default().family;
+    }
+    let family = zh_font(fonts).family.clone();
+    fonts.set_default_family(None); // probing may have left another family selected
+    family.unwrap_or_else(|| TextStyle::default().family)
+}
+
 // ---------------------------------------------------------------------------
 // Painting
 // ---------------------------------------------------------------------------
@@ -342,7 +526,12 @@ fn emit_run(
     painter.text_primitive(primitive((snap(x, scale), snap(y, scale)), color, prepared));
 }
 
-fn paint_frame(frame: &Frame, text: &mut TextCtx, painter: &mut Painter<'_>) {
+fn paint_frame(
+    frame: &Frame,
+    interaction: Interaction,
+    text: &mut TextCtx,
+    painter: &mut Painter<'_>,
+) {
     // Quads: card backgrounds, button chrome, separators. The canvas widget has no
     // paint callback, so the canvas interior stays untouched.
     paint_widget_tree_overlays_or_primitives(
@@ -364,14 +553,30 @@ fn paint_frame(frame: &Frame, text: &mut TextCtx, painter: &mut Painter<'_>) {
                 let style = TextStyle {
                     font_size: button.style.font_size.unwrap_or(ctx.label_font_size),
                     line_height: button.style.line_height.unwrap_or(ctx.body_line_height),
+                    family: label_family(&button.label, &mut text.fonts),
                     ..TextStyle::default()
                 };
                 let shaped = shape_line(&mut text.fonts, &button.label, &style, scale, None);
-                let color = theme_color(
-                    button
-                        .resolve_style(theme, ButtonState::default())
-                        .foreground,
-                );
+                let state = ButtonState {
+                    hovered: interaction.hovered == Some(layout.id),
+                    pressed: interaction.pressed == Some(layout.id),
+                    focused: false,
+                };
+                let resolved = button.resolve_style(theme, ButtonState::default());
+                // The bridge only paints the resting state; cover it. The tint amounts are
+                // AcmeUI's own for custom backgrounds: the dark theme's hover token equals
+                // the resting color of these buttons, so it would not show.
+                if !button.disabled && state != ButtonState::default() {
+                    let amount = if state.pressed { 0.16 } else { 0.08 };
+                    let fill = resolved.background.lerp(theme.colors.foreground, amount);
+                    painter.rect(
+                        rect,
+                        RectStyle::solid(theme_color(fill))
+                            .radius(button.style.border_radius.unwrap_or(theme.radii.md))
+                            .border(button.resolved_border_width(), theme_color(resolved.border)),
+                    );
+                }
+                let color = theme_color(resolved.foreground);
                 let left = button.label_x(x, w, shaped.width);
                 emit_run(painter, text, &shaped, left, y, h, color, scale);
             }
@@ -419,7 +624,7 @@ fn paint_frame(frame: &Frame, text: &mut TextCtx, painter: &mut Painter<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acme_core::{ClickDetector, DrawCommand, Scene};
+    use acme_core::ClickDetector;
     use acme_render_cpu::CpuRenderer;
 
     const SIZES: [(f32, f32); 5] = [

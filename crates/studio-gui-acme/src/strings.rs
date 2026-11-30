@@ -17,11 +17,14 @@ pub enum StrKey {
     SaveFailed,
     FlattenedNote,
     LanguageNow,
+    /// Language button label: the language a click switches to.
+    SwitchLanguage,
+    DropIgnored,
 }
 
 impl StrKey {
     /// Every key, so completeness checks cannot miss a newly added variant.
-    pub const ALL: [StrKey; 15] = [
+    pub const ALL: [StrKey; 17] = [
         StrKey::Open,
         StrKey::Save,
         StrKey::SaveAs,
@@ -37,6 +40,8 @@ impl StrKey {
         StrKey::SaveFailed,
         StrKey::FlattenedNote,
         StrKey::LanguageNow,
+        StrKey::SwitchLanguage,
+        StrKey::DropIgnored,
     ];
 }
 
@@ -72,6 +77,10 @@ pub fn tr(zh: bool, key: StrKey) -> &'static str {
         (false, StrKey::FlattenedNote) => " (flattened export; layers are still unsaved)",
         (true, StrKey::LanguageNow) => "語言：繁體中文",
         (false, StrKey::LanguageNow) => "Language: English",
+        (true, StrKey::SwitchLanguage) => "English",
+        (false, StrKey::SwitchLanguage) => "繁體中文",
+        (true, StrKey::DropIgnored) => "已忽略其他拖放的檔案：",
+        (false, StrKey::DropIgnored) => "Ignored the other dropped files:",
     }
 }
 
