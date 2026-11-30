@@ -1224,6 +1224,41 @@ fn save_image_filters(
     d
 }
 
+/// The save dialog only asked about `chosen`. True when the path really written (an extension
+/// was appended) is another file that already exists, or may exist.
+fn unasked_overwrite(chosen: &Path, target: &Path) -> bool {
+    chosen != target && target.try_exists().unwrap_or(true)
+}
+
+fn confirm_unasked_overwrite(chosen: &Path, target: &Path, zh: bool) -> bool {
+    !unasked_overwrite(chosen, target)
+        || rfd::MessageDialog::new()
+            .set_title("Pixel Studio")
+            .set_description(format!(
+                "{}\n{}",
+                tl(
+                    zh,
+                    "加上副檔名後的檔案已存在，要取代嗎？",
+                    "A file with the added extension already exists. Replace it?",
+                ),
+                target.display()
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes
+}
+
+/// [`studio_core::resolve_save_target`] for a save-dialog result; `None` when the user keeps
+/// the existing file.
+fn confirmed_save_target(
+    chosen: PathBuf,
+    format: SupportedFormat,
+    zh: bool,
+) -> Option<(PathBuf, SupportedFormat)> {
+    let (target, format) = studio_core::resolve_save_target(&chosen, format);
+    confirm_unasked_overwrite(&chosen, &target, zh).then_some((target, format))
+}
+
 fn suggested_save_dialog(
     preferred_fmt: SupportedFormat,
     source_path: Option<&Path>,
@@ -2199,7 +2234,9 @@ fn c2pa_save_copy(ui: &AppWindow, st: &S) {
     .save_file() else {
         return;
     };
-    let (out, format) = studio_core::resolve_save_target(raw, preferred);
+    let Some((out, format)) = confirmed_save_target(raw, preferred, zh) else {
+        return;
+    };
     if !format.supports_c2pa() {
         ui.set_status(
             format!(
@@ -2310,6 +2347,9 @@ fn c2pa_remove_copy(ui: &AppWindow, st: &S) {
             )
             .into(),
         );
+        return;
+    }
+    if !confirm_unasked_overwrite(&raw, &out, zh) {
         return;
     }
     let result = remove_c2pa_atomic(&src, &out);
@@ -3390,7 +3430,7 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
                                 false,
                             );
                             d.save_file()
-                                .map(|p| studio_core::resolve_save_target(p, chosen_fmt))
+                                .and_then(|p| confirmed_save_target(p, chosen_fmt, zh))
                         }
                     };
                     if let Some((out, actual_fmt)) = target {
@@ -3411,8 +3451,10 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
                         zh,
                         false,
                     );
-                    if let Some(raw) = d.save_file() {
-                        let (out, actual_fmt) = studio_core::resolve_save_target(raw, chosen_fmt);
+                    if let Some((out, actual_fmt)) = d
+                        .save_file()
+                        .and_then(|raw| confirmed_save_target(raw, chosen_fmt, zh))
+                    {
                         let saved = save_to(ui, st, &out, actual_fmt, true);
                         let mut s = st.borrow_mut();
                         s.quick_ok = saved;
@@ -3430,8 +3472,10 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
                         zh,
                         false,
                     );
-                    if let Some(raw) = d.save_file() {
-                        let (out, actual_fmt) = studio_core::resolve_save_target(raw, chosen_fmt);
+                    if let Some((out, actual_fmt)) = d
+                        .save_file()
+                        .and_then(|raw| confirmed_save_target(raw, chosen_fmt, zh))
+                    {
                         let saved = save_to(ui, st, &out, actual_fmt, false);
                         if saved {
                             let mut s = st.borrow_mut();
@@ -3449,8 +3493,10 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
                         zh,
                         false,
                     );
-                    if let Some(raw) = d.save_file() {
-                        let (out, actual_fmt) = studio_core::resolve_save_target(raw, chosen_fmt);
+                    if let Some((out, actual_fmt)) = d
+                        .save_file()
+                        .and_then(|raw| confirmed_save_target(raw, chosen_fmt, zh))
+                    {
                         let saved = if let Some(ref src) = convert_src {
                             convert_file_to(ui, st, src, &out, actual_fmt)
                         } else {
@@ -5949,6 +5995,23 @@ mod save_convert_tests {
         );
 
         ui.hide().unwrap();
+    }
+
+    #[test]
+    fn appended_extension_over_an_existing_file_needs_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed = dir.path().join("photo");
+        let (target, _) = studio_core::resolve_save_target(&typed, SupportedFormat::Png);
+        assert!(!unasked_overwrite(&typed, &target), "nothing to replace");
+        assert!(confirmed_save_target(typed.clone(), SupportedFormat::Png, false).is_some());
+        std::fs::write(&target, b"precious").unwrap();
+        assert!(unasked_overwrite(&typed, &target));
+        // The dialog itself asked about a fully typed name.
+        assert!(!unasked_overwrite(&target, &target));
+        let versioned = dir.path().join("report.v2");
+        std::fs::write(dir.path().join("report.v2.png"), b"precious").unwrap();
+        let (target, _) = studio_core::resolve_save_target(&versioned, SupportedFormat::Png);
+        assert!(unasked_overwrite(&versioned, &target));
     }
 
     #[test]
