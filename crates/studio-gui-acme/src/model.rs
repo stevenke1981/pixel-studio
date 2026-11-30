@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use studio_editor::doc::{Doc, ToolSettings};
+use studio_editor::doc::{Doc, Snapshot, ToolSettings};
 
 use crate::contracts::ViewTransform;
 use crate::strings::{StrKey, tr};
@@ -17,6 +17,12 @@ pub struct Model {
     pub settings: ToolSettings,
     pub last_point: Option<(f32, f32)>,
     pub status: String,
+    /// True once the save target was confirmed for this document (a successful save
+    /// through the dialog); only then may `Msg::Save` overwrite the file silently.
+    pub save_confirmed: bool,
+    /// Pre-stroke snapshot held until the active stroke first changes the document
+    /// (then it is committed as the single undo step and dropped).
+    pub stroke_before: Option<Snapshot>,
 }
 
 impl Model {
@@ -34,11 +40,11 @@ impl Model {
             settings: ToolSettings::default(),
             last_point: None,
             status: String::new(),
+            save_confirmed: false,
+            stroke_before: None,
         }
     }
-}
 
-impl Model {
     /// Window title: `<name or Untitled>[ *] - Pixel Studio`.
     pub fn window_title(&self) -> String {
         let name = self

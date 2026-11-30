@@ -1,10 +1,11 @@
 //! Pure state transition: applies one `Msg` to the `Model` and returns the effects.
 //!
-//! Stroke model: `StrokeBegin` paints the first dab and immediately commits the
-//! pre-stroke snapshot as one undo step (`begin_gesture` + `commit_gesture`); the
-//! following `StrokeTo` segments mutate the document without touching history, so a
-//! whole stroke is exactly one undo step. Because the step already exists, "finishing"
-//! a stroke early (undo, open, save, close) only has to clear `Model::last_point`.
+//! Stroke model: `StrokeBegin` takes the pre-stroke snapshot (`begin_gesture`) and
+//! keeps it in `Model::stroke_before` until the stroke first changes the document;
+//! at that moment it is committed as the single undo step and dropped. Later
+//! `StrokeTo` segments never touch history and never clone a snapshot. A stroke that
+//! never reaches the canvas leaves no undo step and no modified flag. "Finishing" a
+//! stroke early (undo, open, save, close) only clears the stroke state.
 
 use std::path::{Path, PathBuf};
 
@@ -16,8 +17,8 @@ use crate::host::Host;
 use crate::model::Model;
 use crate::strings::{StrKey, tr};
 
-/// Points further than this outside the canvas are clamped so a hostile coordinate
-/// cannot make the rasteriser walk billions of pixels.
+/// Stroke segments are clipped to the canvas grown by this margin so a hostile
+/// coordinate cannot make the rasteriser walk billions of pixels.
 const STROKE_MARGIN: f32 = 1024.0;
 /// Pan offsets are kept within this magnitude so the view always stays finite.
 const PAN_LIMIT: f32 = 1.0e9;
@@ -30,29 +31,29 @@ pub fn update(m: &mut Model, msg: Msg, host: &mut dyn Host) -> Vec<Effect> {
 
     match msg {
         Msg::Open => {
-            m.last_point = None;
+            end_stroke(m);
             if let Some(path) = host.pick_open(m.zh) {
                 redraw |= open_path(m, host, path);
             }
         }
         Msg::OpenPath(path) => {
-            m.last_point = None;
+            end_stroke(m);
             redraw |= open_path(m, host, path);
         }
         Msg::Save => {
-            m.last_point = None;
+            end_stroke(m);
             redraw |= save(m, host, false);
         }
         Msg::SaveAs => {
-            m.last_point = None;
+            end_stroke(m);
             redraw |= save(m, host, true);
         }
         Msg::Undo => {
-            m.last_point = None;
+            end_stroke(m);
             redraw |= m.doc.undo();
         }
         Msg::Redo => {
-            m.last_point = None;
+            end_stroke(m);
             redraw |= m.doc.redo();
         }
         Msg::ZoomAbout { anchor, factor } => {
@@ -74,15 +75,15 @@ pub fn update(m: &mut Model, msg: Msg, host: &mut dyn Host) -> Vec<Effect> {
             redraw = true;
         }
         Msg::StrokeBegin(p) => {
-            m.last_point = None;
+            end_stroke(m);
             redraw |= stroke_begin(m, p);
         }
         Msg::StrokeTo(p) => redraw |= stroke_to(m, p),
         Msg::StrokeEnd => {
-            m.last_point = None;
+            end_stroke(m);
         }
         Msg::CloseRequested => {
-            m.last_point = None;
+            end_stroke(m);
             close = !m.doc.is_modified() || host.confirm_discard(m.zh);
         }
         Msg::ToggleLang => {
@@ -153,7 +154,8 @@ fn open_path(m: &mut Model, host: &mut dyn Host, path: PathBuf) -> bool {
             m.doc.source_metadata = studio_core::metadata::read_metadata(&path);
             m.status = format!("{} ({w}\u{d7}{h})", path.display());
             m.path = Some(path);
-            m.last_point = None;
+            m.save_confirmed = false;
+            end_stroke(m);
             fit_view(m);
             true
         }
@@ -170,10 +172,13 @@ fn open_path(m: &mut Model, host: &mut dyn Host, path: PathBuf) -> bool {
 
 /// Saves to the current path (when writable) or asks for one. Returns redraw need.
 fn save(m: &mut Model, host: &mut dyn Host, force_dialog: bool) -> bool {
-    let known = m.path.clone().filter(|p| writable(p));
+    // Silent overwrite only after the target was confirmed for this document.
+    let known = m.path.clone().filter(|p| writable(p) && m.save_confirmed);
+    let mut via_dialog = false;
     let target = match known {
         Some(p) if !force_dialog => p,
         _ => {
+            via_dialog = true;
             let fmt = m
                 .path
                 .as_deref()
@@ -207,6 +212,9 @@ fn save(m: &mut Model, host: &mut dyn Host, force_dialog: bool) -> bool {
             }
             m.status = status;
             m.path = Some(target);
+            if via_dialog {
+                m.save_confirmed = true;
+            }
             true
         }
         Err(e) => {
@@ -216,29 +224,101 @@ fn save(m: &mut Model, host: &mut dyn Host, force_dialog: bool) -> bool {
     }
 }
 
-fn clamp_to_canvas(m: &Model, p: (f32, f32)) -> (f32, f32) {
-    let (w, h) = (m.doc.width() as f32, m.doc.height() as f32);
-    (
-        p.0.clamp(-STROKE_MARGIN, w + STROKE_MARGIN),
-        p.1.clamp(-STROKE_MARGIN, h + STROKE_MARGIN),
-    )
+fn end_stroke(m: &mut Model) {
+    m.last_point = None;
+    m.stroke_before = None;
+}
+
+/// A clip-box edge: axis index and its exact coordinate.
+type Edge = (usize, f64);
+
+/// Clips the segment `a`-`b` to the canvas plus `STROKE_MARGIN` along its own line
+/// (Liang-Barsky), so the direction is preserved and work stays bounded for any
+/// finite coordinates. `None` when no part of it can touch the canvas.
+fn clip_segment(
+    a: (f32, f32),
+    b: (f32, f32),
+    size: (u32, u32),
+) -> Option<((f32, f32), (f32, f32))> {
+    let m = f64::from(STROKE_MARGIN);
+    let (lo, hi) = ((-m, -m), (f64::from(size.0) + m, f64::from(size.1) + m));
+    let (ax, ay) = (f64::from(a.0), f64::from(a.1));
+    let (dx, dy) = (f64::from(b.0) - ax, f64::from(b.1) - ay);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    // Clip edge that set each end (axis, exact boundary value), so huge coordinates
+    // cannot leave the endpoint off its boundary through rounding.
+    let (mut e0, mut e1) = (None::<Edge>, None::<Edge>);
+    for (k, (p, q)) in [
+        (-dx, ax - lo.0),
+        (dx, hi.0 - ax),
+        (-dy, ay - lo.1),
+        (dy, hi.1 - ay),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            let edge = (k / 2, [lo.0, hi.0, lo.1, hi.1][k]);
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                    e0 = Some(edge);
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                    e1 = Some(edge);
+                }
+            }
+        }
+    }
+    let at = |t: f64, edge: Option<Edge>| {
+        let mut c = [
+            (ax + t * dx).clamp(lo.0, hi.0),
+            (ay + t * dy).clamp(lo.1, hi.1),
+        ];
+        if let Some((axis, v)) = edge {
+            c[axis] = v;
+        }
+        (c[0] as f32, c[1] as f32)
+    };
+    Some((at(t0, e0), at(t1, e1)))
+}
+
+/// Paints one segment and, on the first visible change, commits the held snapshot.
+fn paint_segment(m: &mut Model, from: (f32, f32), to: (f32, f32)) -> bool {
+    let Some((a, b)) = clip_segment(from, to, (m.doc.width(), m.doc.height())) else {
+        return false;
+    };
+    let revision = m.doc.revision();
+    m.doc.stroke(Tool::Brush, a, b, false, &m.settings);
+    if m.doc.revision() == revision {
+        return false;
+    }
+    if let Some(before) = m.stroke_before.take() {
+        m.doc.commit_gesture(before);
+    }
+    true
 }
 
 fn stroke_begin(m: &mut Model, p: (f32, f32)) -> bool {
     if !finite2(p) {
         return false;
     }
-    let p = clamp_to_canvas(m, p);
-    let before = m.doc.begin_gesture();
-    let revision = m.doc.revision();
-    m.doc.stroke(Tool::Brush, p, p, false, &m.settings);
-    if m.doc.revision() == revision {
-        // The first dab landed fully outside the canvas: no stroke, no history entry.
-        return false;
-    }
-    m.doc.commit_gesture(before);
+    m.stroke_before = Some(m.doc.begin_gesture());
     m.last_point = Some(p);
-    true
+    paint_segment(m, p, p)
 }
 
 fn stroke_to(m: &mut Model, p: (f32, f32)) -> bool {
@@ -248,10 +328,8 @@ fn stroke_to(m: &mut Model, p: (f32, f32)) -> bool {
     if !finite2(p) {
         return false;
     }
-    let to = clamp_to_canvas(m, p);
-    m.doc.stroke(Tool::Brush, from, to, false, &m.settings);
-    m.last_point = Some(to);
-    true
+    m.last_point = Some(p);
+    paint_segment(m, from, p)
 }
 
 #[cfg(test)]
@@ -417,10 +495,74 @@ mod tests {
         update(&mut m, Msg::StrokeBegin((5.0, 5.0)), &mut h);
         update(&mut m, Msg::StrokeTo((f32::INFINITY, 0.0)), &mut h);
         update(&mut m, Msg::StrokeTo((1.0e30, -1.0e30)), &mut h);
+        update(&mut m, Msg::StrokeTo((-3.0e38, 3.0e38)), &mut h);
         update(&mut m, Msg::StrokeEnd, &mut h);
-        update(&mut m, Msg::StrokeBegin((-5000.0, -5000.0)), &mut h);
-        assert!(!m.stroke_active());
-        assert!(!m.doc.can_redo());
+        assert!(!m.stroke_active() && m.stroke_before.is_none());
+    }
+
+    #[test]
+    fn drag_in_from_outside_paints_as_one_undo_step() {
+        let (mut m, mut h) = (model(), FakeHost::default());
+        let clean = pixels(&m);
+        let fx = update(&mut m, Msg::StrokeBegin((-200.0, 20.0)), &mut h);
+        assert!(m.stroke_active());
+        assert!(fx.is_empty(), "nothing visible yet");
+        assert!(!m.doc.is_modified() && !m.doc.can_undo());
+        update(&mut m, Msg::StrokeTo((-100.0, 20.0)), &mut h);
+        assert!(!m.doc.is_modified());
+        let fx = update(&mut m, Msg::StrokeTo((30.0, 20.0)), &mut h);
+        update(&mut m, Msg::StrokeTo((40.0, 30.0)), &mut h);
+        update(&mut m, Msg::StrokeEnd, &mut h);
+        assert!(fx.contains(&Effect::Redraw));
+        assert!(
+            fx.iter()
+                .any(|e| matches!(e, Effect::SetTitle(t) if t.contains('*')))
+        );
+        assert_ne!(pixels(&m), clean);
+        assert!(m.stroke_before.is_none());
+        update(&mut m, Msg::Undo, &mut h);
+        assert_eq!(pixels(&m), clean);
+        assert!(!m.doc.is_modified() && !m.doc.can_undo());
+    }
+
+    #[test]
+    fn stroke_fully_outside_leaves_document_clean() {
+        let (mut m, mut h) = (model(), FakeHost::default());
+        let clean = pixels(&m);
+        draw(
+            &mut m,
+            &mut h,
+            &[(-500.0, -500.0), (-300.0, -400.0), (-10000.0, 9000.0)],
+        );
+        draw(&mut m, &mut h, &[(5000.0, 5000.0), (6000.0, 10.0)]);
+        assert_eq!(pixels(&m), clean);
+        assert!(!m.doc.is_modified() && !m.doc.can_undo());
+    }
+
+    #[test]
+    fn far_segment_keeps_its_direction() {
+        let (mut m, mut h) = (model(), FakeHost::default());
+        // Slope 1/2 line through (32, 24); per-axis clamping would bend it.
+        update(&mut m, Msg::StrokeBegin((-4000.0, -1992.0)), &mut h);
+        update(&mut m, Msg::StrokeTo((4064.0, 2040.0)), &mut h);
+        update(&mut m, Msg::StrokeEnd, &mut h);
+        let img = pixels(&m);
+        let clean = Doc::new(64, 48).image;
+        assert_ne!(*img.get_pixel(10, 13), *clean.get_pixel(10, 13));
+        assert_ne!(*img.get_pixel(52, 34), *clean.get_pixel(52, 34));
+        assert_eq!(*img.get_pixel(10, 1), *clean.get_pixel(10, 1));
+        assert_eq!(*img.get_pixel(10, 40), *clean.get_pixel(10, 40));
+    }
+
+    #[test]
+    fn clip_segment_cases() {
+        let size = (64, 48);
+        assert!(clip_segment((-5000.0, 0.0), (-4000.0, 10.0), size).is_none());
+        assert!(clip_segment((0.0, 0.0), (5.0, 5.0), size).is_some());
+        let (a, b) = clip_segment((-1.0e30, 0.0), (1.0e30, 0.0), size).unwrap();
+        assert!(a.0 <= -1000.0 && b.0 >= 1000.0 && a.1 == 0.0 && b.1 == 0.0);
+        assert!(clip_segment((3.0, 3.0), (3.0, 3.0), size).is_some());
+        assert!(clip_segment((-3.0e38, 3.0e38), (3.0e38, -3.0e38), size).is_some());
     }
 
     #[test]
@@ -464,17 +606,121 @@ mod tests {
         assert_eq!(m.window_title(), "pic.png - Pixel Studio");
         let fx = update(&mut m, Msg::StrokeBegin((5.0, 5.0)), &mut h);
         assert!(fx.contains(&Effect::SetTitle("pic.png * - Pixel Studio".into())));
+        // First save of an opened file goes through the dialog; the second is silent.
+        h.save_answers.push_back(Some(PathBuf::from("dir/pic.png")));
+        update(&mut m, Msg::Save, &mut h);
+        assert_eq!(h.calls.iter().filter(|c| *c == "pick_save").count(), 1);
+        draw(&mut m, &mut h, &[(9.0, 9.0)]);
         let fx = update(&mut m, Msg::Save, &mut h);
-        assert_eq!(h.calls.iter().filter(|c| *c == "pick_save").count(), 0);
-        assert_eq!(h.saved.len(), 1);
-        assert_eq!(h.saved[0].0, PathBuf::from("dir/pic.png"));
-        assert_eq!(h.saved[0].1, pixels(&m));
+        assert_eq!(h.calls.iter().filter(|c| *c == "pick_save").count(), 1);
+        assert_eq!(h.saved.len(), 2);
+        assert_eq!(h.saved[1].0, PathBuf::from("dir/pic.png"));
+        assert_eq!(h.saved[1].1, pixels(&m));
         assert!(!m.doc.is_modified());
         assert!(fx.contains(&Effect::SetTitle("pic.png - Pixel Studio".into())));
         assert!(fx.contains(&Effect::Redraw));
         assert!(m.status.contains("pic.png"));
         // Undo makes it modified again relative to the saved state.
         update(&mut m, Msg::Undo, &mut h);
+        assert!(m.doc.is_modified());
+    }
+
+    #[test]
+    fn save_after_open_asks_and_cancel_never_writes() {
+        let (mut m, mut h) = (model(), FakeHost::default());
+        open_file(&mut m, &mut h, "a.png");
+        draw(&mut m, &mut h, &[(5.0, 5.0)]);
+        h.save_answers.push_back(None);
+        let fx = update(&mut m, Msg::Save, &mut h);
+        assert!(fx.is_empty());
+        assert!(h.calls.contains(&"pick_save".to_owned()));
+        assert!(!h.calls.contains(&"save".to_owned()));
+        assert!(!m.save_confirmed && m.doc.is_modified());
+    }
+
+    #[test]
+    fn save_confirmation_lifecycle() {
+        let (mut m, mut h) = (model(), FakeHost::default());
+        assert!(!m.save_confirmed);
+        open_file(&mut m, &mut h, "a.png");
+        assert!(!m.save_confirmed);
+        // Failed dialog save does not confirm.
+        h.save_fails = true;
+        h.save_answers.push_back(Some(PathBuf::from("a.png")));
+        update(&mut m, Msg::Save, &mut h);
+        assert!(!m.save_confirmed);
+        h.save_fails = false;
+        h.save_answers.push_back(Some(PathBuf::from("a.png")));
+        update(&mut m, Msg::Save, &mut h);
+        assert!(m.save_confirmed);
+        // A later failed silent save keeps the flag; the document stays modified.
+        draw(&mut m, &mut h, &[(5.0, 5.0)]);
+        h.save_fails = true;
+        update(&mut m, Msg::Save, &mut h);
+        assert!(m.save_confirmed && m.doc.is_modified());
+        h.save_fails = false;
+        // Failed open and discard veto leave it alone.
+        h.load_fails = true;
+        h.discard_answers.push_back(true);
+        update(&mut m, Msg::OpenPath(PathBuf::from("b.png")), &mut h);
+        assert!(m.save_confirmed);
+        h.load_fails = false;
+        h.discard_answers.clear();
+        h.discard_answers.push_back(false);
+        update(&mut m, Msg::OpenPath(PathBuf::from("b.png")), &mut h);
+        assert!(m.save_confirmed);
+        // Successful open clears it.
+        h.discard_answers.push_back(true);
+        update(&mut m, Msg::OpenPath(PathBuf::from("b.png")), &mut h);
+        assert!(!m.save_confirmed);
+        // Save As through the dialog confirms.
+        h.save_answers.push_back(Some(PathBuf::from("c.png")));
+        update(&mut m, Msg::SaveAs, &mut h);
+        assert!(m.save_confirmed);
+    }
+
+    #[test]
+    fn opened_file_bytes_survive_cancelled_save() {
+        struct Spy {
+            inner: crate::host::NativeHost,
+            saves: usize,
+        }
+        impl Host for Spy {
+            fn pick_open(&mut self, _: bool) -> Option<PathBuf> {
+                None
+            }
+            fn pick_save(&mut self, _: bool, _: &str) -> Option<PathBuf> {
+                None
+            }
+            fn confirm_discard(&mut self, _: bool) -> bool {
+                true
+            }
+            fn load(&mut self, p: &Path) -> Result<DynamicImage> {
+                self.inner.load(p)
+            }
+            fn save(&mut self, img: &DynamicImage, p: &Path) -> Result<()> {
+                self.saves += 1;
+                self.inner.save(img, p)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("orig.png");
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(32, 32, Rgba([9, 8, 7, 255])))
+            .save(&p)
+            .unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        let mut h = Spy {
+            inner: crate::host::NativeHost,
+            saves: 0,
+        };
+        let mut m = model();
+        update(&mut m, Msg::OpenPath(p.clone()), &mut h);
+        assert_eq!(m.path.as_deref(), Some(p.as_path()));
+        update(&mut m, Msg::StrokeBegin((5.0, 5.0)), &mut h);
+        update(&mut m, Msg::StrokeEnd, &mut h);
+        update(&mut m, Msg::Save, &mut h);
+        assert_eq!(h.saves, 0);
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
         assert!(m.doc.is_modified());
     }
 
@@ -528,7 +774,9 @@ mod tests {
         open_file(&mut m, &mut h, "a.png");
         draw(&mut m, &mut h, &[(5.0, 5.0)]);
         h.save_fails = true;
+        h.save_answers.push_back(Some(PathBuf::from("a.png")));
         let fx = update(&mut m, Msg::Save, &mut h);
+        assert!(!m.save_confirmed);
         assert!(m.doc.is_modified());
         assert!(m.status.contains("disk full"));
         assert!(m.status.starts_with("Save failed"));
@@ -549,6 +797,7 @@ mod tests {
         m.doc.add_text(5.0, 5.0, "hi".into());
         assert!(!m.doc.layers.is_empty());
         assert!(m.doc.is_modified());
+        h.save_answers.push_back(Some(PathBuf::from("a.png")));
         update(&mut m, Msg::Save, &mut h);
         assert_eq!(h.saved.len(), 1);
         assert!(m.doc.is_modified());
@@ -761,10 +1010,7 @@ mod tests {
             h.save_fails = rng.below(5) == 0;
             h.load_size = (1 + rng.below(80) as u32, 1 + rng.below(80) as u32);
             h.saved.clear();
-            if h.calls.len() > 64 {
-                h.calls.clear();
-                h.suggestions.clear();
-            }
+            h.suggestions.clear();
             let msg = match rng.below(16) {
                 0 => Msg::Open,
                 1 => Msg::OpenPath(PathBuf::from(format!("g{}.png", rng.below(3)))),
@@ -788,6 +1034,8 @@ mod tests {
                 },
             };
             let was_modified = m.doc.is_modified();
+            let confirmed_before = m.save_confirmed;
+            h.calls.clear();
             let fx = update(&mut m, msg.clone(), &mut h);
 
             // Effects keep the shown title in sync with the model.
@@ -802,6 +1050,29 @@ mod tests {
             // View always usable.
             assert!(m.view.zoom.is_finite() && (ZOOM_MIN..=ZOOM_MAX).contains(&m.view.zoom));
             assert!(m.view.pan.0.is_finite() && m.view.pan.1.is_finite());
+            // Save-confirmation rules.
+            if m.save_confirmed {
+                assert!(m.path.as_deref().is_some_and(writable), "step {i}");
+            }
+            if !confirmed_before && h.calls.contains(&"save".to_owned()) {
+                assert!(
+                    h.calls.contains(&"pick_save".to_owned()),
+                    "step {i} {msg:?}"
+                );
+            }
+            if confirmed_before && !m.save_confirmed {
+                assert!(
+                    matches!(msg, Msg::Open | Msg::OpenPath(_)),
+                    "step {i} {msg:?}"
+                );
+            }
+            if !confirmed_before && m.save_confirmed {
+                assert!(matches!(msg, Msg::Save | Msg::SaveAs), "step {i} {msg:?}");
+            }
+            // A pending snapshot only exists while a stroke is active.
+            if m.stroke_before.is_some() {
+                assert!(m.stroke_active(), "step {i}");
+            }
             // Document and path stay coherent.
             assert!(m.doc.width() > 0 && m.doc.height() > 0);
             if let Some(p) = m.last_point {
