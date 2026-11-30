@@ -33,6 +33,7 @@ Designed to be **Human-First** (bilingual `zh-TW` / `en` GUI, intuitive Paint-su
   - `src/fonts.rs` — system CJK font discovery and Windows CJK font fallback paths.
 - `crates/studio-app/` — Slint desktop GUI application (binary name: `pixel-studio`):
   - `src/ui.rs` & `ui/app.slint` — Slint UI adapter, 133 original SVG icons (`ui/icons/`; 132 generated via `scripts/gen-icons.py` + `tool-tape.svg`), collapsible inspector (46px icon rail, F4, persisted), focus mode (Tab hides tool column + inspector, transient), multi-image C2PA add/strip into a new folder from the draggable C2PA dialog, one-click C2PA removal (`c2pa-strip`: `<stem>_no_c2pa` beside the source, never overwrites), Windows CJK font fallback (`studio-editor` `src/fonts.rs`), and bilingual strings (`zh-TW` default on Chinese locales, `en` elsewhere, override via `PIXEL_STUDIO_LANG=en|zh`).
+- `crates/studio-gui-acme/` — Prototype GUI on AcmeUI-Native (pinned git rev in the root `Cargo.toml`; binary `pixel-studio-next`). Frozen contracts live in `src/contracts.rs`; `Msg` -> `update` -> `Effect`, with `Host` for dialogs and I/O. Not the shipping GUI; `studio-app` remains the Slint app.
 - `crates/studio-cli/` — Headless CLI (`studio-cli`) exposing all `studio-core` operations with human-readable output by default and `--json` for AI agents and scripts.
 
 `Cargo.toml` at repo root is a virtual workspace; never add a `[package]` section there.

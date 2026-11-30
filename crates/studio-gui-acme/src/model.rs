@@ -1,0 +1,38 @@
+//! Application state: the editor document plus view, UI and tool state.
+
+use std::path::PathBuf;
+
+use studio_editor::doc::{Doc, ToolSettings};
+
+use crate::contracts::ViewTransform;
+
+pub struct Model {
+    pub doc: Doc,
+    pub path: Option<PathBuf>,
+    pub view: ViewTransform,
+    /// Canvas viewport size in logical pixels.
+    pub viewport: (f32, f32),
+    pub zh: bool,
+    pub settings: ToolSettings,
+    pub last_point: Option<(f32, f32)>,
+    pub status: String,
+}
+
+impl Model {
+    /// A blank 1080x720 document with the default view and tool settings.
+    pub fn new(zh: bool) -> Self {
+        Self {
+            doc: Doc::new(1080, 720),
+            path: None,
+            view: ViewTransform {
+                zoom: 1.0,
+                pan: (0.0, 0.0),
+            },
+            viewport: (0.0, 0.0),
+            zh,
+            settings: ToolSettings::default(),
+            last_point: None,
+            status: String::new(),
+        }
+    }
+}

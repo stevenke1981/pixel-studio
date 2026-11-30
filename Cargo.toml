@@ -2,6 +2,7 @@
 members = [
     "crates/studio-core",
     "crates/studio-editor",
+    "crates/studio-gui-acme",
     "crates/studio-cli",
     "crates/studio-app",
 ]
@@ -28,6 +29,16 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 thiserror = "2.0.17"
 walkdir = "2.5.0"
+
+# AcmeUI-Native prototype GUI (studio-gui-acme), pinned to a reviewed commit.
+acme-core = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
+acme-platform = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
+acme-layout = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
+acme-text = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
+acme-theme = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
+acme-ui = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
+acme-widgets = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
+acme-render-cpu = { git = "https://github.com/stevenke1981/AcmeUI-Native", rev = "354aabe9eb3fac326579b86992e452bc201479a4" }
 
 # Size-focused release profile (see README "Binary size").
 # Everything is size-optimised ("s") except the pixel/OCR hot paths, which stay at 3.
@@ -90,6 +101,21 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.rayon-core]
+opt-level = 3
+
+[profile.release.package.acme-render-cpu]
+opt-level = 3
+
+[profile.release.package.acme-text]
+opt-level = 3
+
+[profile.release.package.cosmic-text]
+opt-level = 3
+
+[profile.release.package.swash]
+opt-level = 3
+
+[profile.release.package.studio-gui-acme]
 opt-level = 3
 
 # Optimised but quick-to-link profile for CI test runs.

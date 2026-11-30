@@ -1,0 +1,38 @@
+[package]
+name = "studio-gui-acme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Prototype GUI for Pixel Studio on AcmeUI-Native (pinned git revision, see the root
+# Cargo.toml). The Slint app in studio-app stays the shipping GUI.
+
+[lib]
+name = "studio_gui_acme"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pixel-studio-next"
+path = "src/main.rs"
+
+[[bench]]
+name = "canvas"
+path = "benches/canvas.rs"
+harness = false
+
+[dependencies]
+acme-core.workspace = true
+acme-layout.workspace = true
+acme-text.workspace = true
+acme-theme.workspace = true
+acme-widgets.workspace = true
+anyhow.workspace = true
+image.workspace = true
+rayon.workspace = true
+rfd.workspace = true
+studio-core = { path = "../studio-core" }
+studio-editor = { path = "../studio-editor" }
+
+[dev-dependencies]
+acme-render-cpu.workspace = true
