@@ -216,21 +216,21 @@ impl Rig {
             key,
             pressed,
             shift: mods.shift,
-            ctrl: mods.ctrl,
+            ctrl: mods.primary && !PRIMARY_IS_META,
             alt: mods.alt,
-            meta: false,
+            meta: mods.primary && PRIMARY_IS_META,
             repeat: mods.repeat,
             text: None,
             character: ch.map(str::to_owned),
         })
     }
-    fn ctrl(&mut self, ch: &str) -> bool {
-        self.key_event(PlatformKey::Other, Some(ch), CTRL, true)
+    fn primary(&mut self, ch: &str) -> bool {
+        self.key_event(PlatformKey::Other, Some(ch), PRIMARY, true)
     }
-    fn ctrl_shift(&mut self, ch: &str) -> bool {
+    fn primary_shift(&mut self, ch: &str) -> bool {
         let mods = Mods {
             shift: true,
-            ..CTRL
+            ..PRIMARY
         };
         self.key_event(PlatformKey::Other, Some(ch), mods, true)
     }
@@ -316,14 +316,17 @@ impl Rig {
 
 #[derive(Clone, Copy, Default)]
 struct Mods {
-    ctrl: bool,
+    primary: bool,
     shift: bool,
     alt: bool,
     repeat: bool,
 }
 
-const CTRL: Mods = Mods {
-    ctrl: true,
+/// Shortcuts use Cmd on macOS and Ctrl elsewhere.
+const PRIMARY_IS_META: bool = cfg!(target_os = "macos");
+
+const PRIMARY: Mods = Mods {
+    primary: true,
     shift: false,
     alt: false,
     repeat: false,
@@ -403,16 +406,16 @@ fn undo_and_redo_shortcuts_restore_exact_pixels() {
     rig.stroke(&[(400.0, 100.0), (300.0, 400.0)]);
     let two = rig.doc();
     assert!(clean != one && one != two);
-    assert!(rig.ctrl("z"));
+    assert!(rig.primary("z"));
     assert!(rig.doc() == one);
-    assert!(rig.ctrl("z"));
+    assert!(rig.primary("z"));
     assert!(rig.doc() == clean);
-    assert!(!rig.ctrl("z"), "nothing left to undo");
-    assert!(rig.ctrl_shift("Z"));
+    assert!(!rig.primary("z"), "nothing left to undo");
+    assert!(rig.primary_shift("Z"));
     assert!(rig.doc() == one);
-    assert!(rig.ctrl("y"));
+    assert!(rig.primary("y"));
     assert!(rig.doc() == two);
-    assert!(!rig.ctrl("y"), "nothing left to redo");
+    assert!(!rig.primary("y"), "nothing left to redo");
 }
 
 #[test]
@@ -446,7 +449,7 @@ fn a_stroke_keeps_going_over_the_chrome_and_outside_the_window() {
     let done = rig.doc();
     rig.drag_to(rig.at((500.0, 600.0)));
     assert!(rig.doc() == done);
-    assert!(rig.ctrl("z"));
+    assert!(rig.primary("z"));
     assert!(!rig.app.model.doc.can_undo(), "one stroke, one undo step");
 }
 
@@ -490,7 +493,7 @@ fn focus_loss_ends_the_stroke() {
     rig.drag_to(rig.at((500.0, 400.0)));
     rig.release(rig.at((500.0, 400.0)));
     assert!(rig.doc() == done);
-    assert!(rig.ctrl("z"));
+    assert!(rig.primary("z"));
     assert!(!rig.app.model.doc.can_undo());
 }
 
@@ -638,15 +641,15 @@ fn zoom_shortcuts_work_about_the_canvas_centre() {
     let centre = fitted.to_doc((w / 2.0, h / 2.0));
     for plus in ["+", "="] {
         let z = rig.app.model.view.zoom;
-        assert!(rig.ctrl(plus));
+        assert!(rig.primary(plus));
         assert!((rig.app.model.view.zoom / z - 1.25).abs() < 1e-4);
     }
     let z = rig.app.model.view.zoom;
-    assert!(rig.ctrl("-"));
+    assert!(rig.primary("-"));
     assert!((rig.app.model.view.zoom / z - 0.8).abs() < 1e-4);
     let now = rig.app.model.view.to_doc((w / 2.0, h / 2.0));
     assert!((now.0 - centre.0).abs() < 0.01 && (now.1 - centre.1).abs() < 0.01);
-    assert!(rig.ctrl("0"));
+    assert!(rig.primary("0"));
     assert_eq!(rig.app.model.view, fitted);
 }
 
@@ -794,15 +797,15 @@ fn the_title_follows_the_document_state() {
     assert_eq!(rig.app.window_config().title, "Untitled - Pixel Studio");
     rig.stroke(&[(100.0, 100.0), (200.0, 100.0)]);
     assert_eq!(rig.titles(), ["Untitled * - Pixel Studio"]);
-    rig.ctrl("z");
+    rig.primary("z");
     assert_eq!(rig.titles(), ["Untitled - Pixel Studio"]);
-    rig.ctrl("y");
+    rig.primary("y");
     rig.titles();
     rig.log
         .borrow_mut()
         .save_answers
         .push_back(PathBuf::from("out/pic.png"));
-    rig.ctrl("s");
+    rig.primary("s");
     assert_eq!(rig.titles(), ["pic.png - Pixel Studio"]);
     // A file given on the command line is in the first title already.
     let mut rig = Rig::unsized_window((1000.0, 700.0), 1.0);
@@ -816,7 +819,7 @@ fn save_shortcuts_use_the_dialog_until_the_target_is_confirmed() {
     rig.drop_file("a.png");
     rig.idle();
     rig.stroke(&[(50.0, 50.0), (60.0, 50.0)]);
-    rig.ctrl("s"); // cancelled dialog
+    rig.primary("s"); // cancelled dialog
     rig.idle();
     assert_eq!(rig.calls(), ["load a.png", "pick_save"]);
     rig.log.borrow_mut().calls.clear();
@@ -824,16 +827,16 @@ fn save_shortcuts_use_the_dialog_until_the_target_is_confirmed() {
         .borrow_mut()
         .save_answers
         .push_back(PathBuf::from("b.png"));
-    rig.ctrl("s");
+    rig.primary("s");
     rig.idle();
     assert_eq!(rig.calls(), ["pick_save", "save b.png"]);
     assert_eq!(rig.log.borrow().saved[0].1.get_pixel(55, 50).0, RED);
     rig.log.borrow_mut().calls.clear();
     rig.stroke(&[(50.0, 70.0), (60.0, 70.0)]);
-    rig.ctrl("s");
+    rig.primary("s");
     assert_eq!(rig.calls(), ["save b.png"], "now silent");
     rig.log.borrow_mut().calls.clear();
-    rig.ctrl_shift("S");
+    rig.primary_shift("S");
     assert_eq!(rig.calls(), ["pick_save"], "Save as always asks");
 }
 
@@ -846,7 +849,7 @@ fn input_queued_behind_a_dialog_is_ignored() {
             .borrow_mut()
             .open_answers
             .extend(answer.map(PathBuf::from));
-        rig.ctrl("o");
+        rig.primary("o");
         let (doc, view) = (rig.doc(), rig.app.model.view);
         let calls = rig.calls();
         let middle = rig.at((50.0, 50.0));
@@ -854,7 +857,7 @@ fn input_queued_behind_a_dialog_is_ignored() {
         rig.drag_to(rig.at((90.0, 50.0)));
         rig.release(rig.at((90.0, 50.0)));
         rig.wheel(1.0, true, middle);
-        rig.ctrl("s");
+        rig.primary("s");
         rig.drop_file("b.png");
         assert!(!rig.close());
         assert!(rig.doc() == doc);
@@ -895,14 +898,14 @@ fn a_vetoed_close_ignores_queued_input_but_not_the_next_close() {
 fn a_dialog_releases_whatever_was_held() {
     let mut rig = Rig::new((1000.0, 700.0), 1.0);
     rig.space(true);
-    rig.ctrl("o");
+    rig.primary("o");
     rig.space(false); // a release is never swallowed
     rig.idle();
     rig.stroke(&[(50.0, 50.0), (90.0, 50.0)]);
     assert_eq!(rig.doc_px(70, 50), RED, "Space is not stuck");
     let done = rig.doc();
     rig.press(rig.at((300.0, 200.0)));
-    rig.ctrl_shift("S");
+    rig.primary_shift("S");
     let after_press = rig.doc();
     rig.idle();
     rig.drag_to(rig.at((500.0, 400.0)));
@@ -917,9 +920,9 @@ fn a_silent_save_does_not_block_input() {
         .borrow_mut()
         .save_answers
         .push_back(PathBuf::from("b.png"));
-    rig.ctrl("s");
+    rig.primary("s");
     rig.idle();
-    rig.ctrl("s");
+    rig.primary("s");
     assert_eq!(rig.calls(), ["pick_save", "save b.png", "save b.png"]);
     assert_eq!(rig.app.background_poll_interval(), None);
 }
@@ -935,7 +938,7 @@ fn saving_never_replaces_a_file_the_dialog_did_not_ask_about() {
         .borrow_mut()
         .save_answers
         .push_back(PathBuf::from("photo"));
-    rig.ctrl("s");
+    rig.primary("s");
     assert_eq!(rig.calls(), ["pick_save", "overwrite photo.png"]);
     assert!(rig.log.borrow().saved.is_empty());
 }
@@ -943,19 +946,22 @@ fn saving_never_replaces_a_file_the_dialog_did_not_ask_about() {
 #[test]
 fn shortcuts_ignore_alt_repeat_and_releases() {
     let mut rig = Rig::new((1000.0, 700.0), 1.0);
-    let alt = Mods { alt: true, ..CTRL };
+    let alt = Mods {
+        alt: true,
+        ..PRIMARY
+    };
     rig.key_event(PlatformKey::Other, Some("o"), alt, true);
     let repeat = Mods {
         repeat: true,
-        ..CTRL
+        ..PRIMARY
     };
     for ch in ["o", "s"] {
         rig.key_event(PlatformKey::Other, Some(ch), repeat, true);
-        rig.key_event(PlatformKey::Other, Some(ch), CTRL, false);
+        rig.key_event(PlatformKey::Other, Some(ch), PRIMARY, false);
         rig.key_event(PlatformKey::Other, Some(ch), Mods::default(), true);
     }
     assert!(rig.calls().is_empty());
-    rig.ctrl("o");
+    rig.primary("o");
     assert_eq!(rig.calls(), ["pick_open"]);
 }
 
@@ -1017,7 +1023,7 @@ fn nothing_redraws_while_idle() {
     }
     for key in [PlatformKey::Tab, PlatformKey::Escape, PlatformKey::Other] {
         assert!(!rig.key_event(key, Some("q"), Mods::default(), true));
-        assert!(!rig.key_event(key, Some("q"), CTRL, true));
+        assert!(!rig.key_event(key, Some("q"), PRIMARY, true));
     }
     assert!(!rig.focus(true));
     assert!(!rig.focus(false));
@@ -1032,7 +1038,7 @@ fn nothing_redraws_while_idle() {
         x: 1.0,
         y: 1.0
     }));
-    assert!(!rig.ctrl("z"), "nothing to undo");
+    assert!(!rig.primary("z"), "nothing to undo");
     assert_eq!(rig.app.background_poll_interval(), None);
     assert!(!rig.app.wake());
     assert!(!rig.app.background_tick());
