@@ -1,0 +1,22 @@
+[package]
+name = "studio-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# UI-free editor model and platform services (document state, tape brushes,
+# screen capture, shell registration, system fonts). No Slint or windowing deps.
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+studio-core = { path = "../studio-core" }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+xcap = { version = "0.9.6", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27"

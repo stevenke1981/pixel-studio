@@ -25,12 +25,14 @@ Designed to be **Human-First** (bilingual `zh-TW` / `en` GUI, intuitive Paint-su
   - `stickers.rs` — 65 original MIT-licensed SVG stickers rendered via `resvg`/`tiny-skia` with recolor, outline, and drop shadow.
   - `transform.rs` — `Transform` trait, `TransformPipeline`, 12 transform structs (`RotateLeft`, `RotateRight`, `FlipHorizontal`, `FlipVertical`, `BrightnessAdjust`, `ContrastAdjust`, `SaturationAdjust`, `ExposureAdjust`, `Blur`, `Sharpen`, `Grayscale`, `Invert`), plus `crop_region`, `blur_region`, and `SelectionMask`.
   - `util.rs` — shared channel math (`clamp_channel`, `lerp_channel`, `rgb_to_hsl`, `hsl_to_rgb`).
-- `crates/studio-app/` — Slint desktop GUI application (binary name: `pixel-studio`):
+- `crates/studio-editor/` — UI-free editor layer shared by the apps (no Slint or windowing dependencies):
   - `src/doc.rs` — UI-independent document state, 20 tools (including `Crop` with Rect/Circle/Freehand modes, `Tape` sticker brush, `Gradient`, `MagicWand`, and `Clone`), bitmap `selection_mask`, layers with `BlendMode` & productivity ops (`set_selected_blend_mode`, `center_selected_layer`, `flip_selected_layer`, `rotate_selected_layer`, `merge_selected_down`), pro ops (`compute_histogram`, `apply_remove_background`, `apply_auto_trim`, `apply_frame_card`), undo/redo history, redaction box selection/deletion, and `.pixel-project` v2 serialization.
-  - `src/ui.rs` & `ui/app.slint` — Slint UI adapter, 133 original SVG icons (`ui/icons/`; 132 generated via `scripts/gen-icons.py` + `tool-tape.svg`), collapsible inspector (46px icon rail, F4, persisted), focus mode (Tab hides tool column + inspector, transient), multi-image C2PA add/strip into a new folder from the draggable C2PA dialog, one-click C2PA removal (`c2pa-strip`: `<stem>_no_c2pa` beside the source, never overwrites), Windows CJK font fallback (`src/fonts.rs`), and bilingual strings (`zh-TW` default on Chinese locales, `en` elsewhere, override via `PIXEL_STUDIO_LANG=en|zh`).
   - `src/tape.rs` — 10 procedural pattern tape sticker brushes.
   - `src/capture.rs` — cross-platform screen capture.
   - `src/shell.rs` — per-user OS context menu and "Open With" registration (`--register-shell` / `--unregister-shell`), plus opt-in default PNG/JPEG app (`--set-default`: Windows declares Capabilities and opens Settings > Default apps, never writes `UserChoice` or the extension's default value; Linux uses `xdg-mime`).
+  - `src/fonts.rs` — system CJK font discovery and Windows CJK font fallback paths.
+- `crates/studio-app/` — Slint desktop GUI application (binary name: `pixel-studio`):
+  - `src/ui.rs` & `ui/app.slint` — Slint UI adapter, 133 original SVG icons (`ui/icons/`; 132 generated via `scripts/gen-icons.py` + `tool-tape.svg`), collapsible inspector (46px icon rail, F4, persisted), focus mode (Tab hides tool column + inspector, transient), multi-image C2PA add/strip into a new folder from the draggable C2PA dialog, one-click C2PA removal (`c2pa-strip`: `<stem>_no_c2pa` beside the source, never overwrites), Windows CJK font fallback (`studio-editor` `src/fonts.rs`), and bilingual strings (`zh-TW` default on Chinese locales, `en` elsewhere, override via `PIXEL_STUDIO_LANG=en|zh`).
 - `crates/studio-cli/` — Headless CLI (`studio-cli`) exposing all `studio-core` operations with human-readable output by default and `--json` for AI agents and scripts.
 
 `Cargo.toml` at repo root is a virtual workspace; never add a `[package]` section there.
@@ -127,6 +129,6 @@ pixel-studio --help
 ## Conventions & Gotchas
 
 - **Keep `studio-core` UI-free**: Never add Slint or windowing dependencies to `studio-core`.
-- **Keep `doc.rs` testable**: New editor tools or layer behaviors belong in `crates/studio-app/src/doc.rs` with unit tests before wiring into `ui.rs` / `ui/app.slint`.
+- **Keep `doc.rs` testable**: New editor tools or layer behaviors belong in `crates/studio-editor/src/doc.rs` with unit tests before wiring into `ui.rs` / `ui/app.slint`.
 - **Privacy by default**: Exports strip EXIF/XMP metadata unless `keep_metadata` is explicitly enabled; solid-box redaction is the default over mosaic/blur.
 - **Atomic file writes**: Use `studio_core::atomic_file::write` (or `write_with` for a staging callback) when saving outputs so partial writes never clobber existing files.

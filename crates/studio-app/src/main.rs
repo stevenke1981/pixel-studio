@@ -1,10 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-pub mod capture;
-mod doc;
-mod fonts;
-pub mod shell;
-mod tape;
+use studio_editor::{capture, doc, fonts, shell};
+
 mod ui;
 
 use anyhow::Result;
