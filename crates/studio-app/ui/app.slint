@@ -682,6 +682,7 @@ export component AppWindow inherits Window {
         { label: T.t("還原成原始影像", "Reset to original"), act: "reset", enabled: true, icon: @image-url("icons/reset.svg") }
     ];
     property <[MItem]> m-layer: [
+        { label: T.t("新增繪圖圖層", "New paint layer"), act: "add-paint", enabled: true, key: "Ctrl+Shift+N", icon: @image-url("icons/tool-brush.svg") },
         { label: T.t("新增文字圖層", "New text layer"), act: "add-text", enabled: true, icon: @image-url("icons/add-text.svg") },
         { label: T.t("從檔案新增圖片圖層…", "New image layer from file…"), act: "add-image", enabled: true, icon: @image-url("icons/add-image.svg") },
         { label: T.t("貼上為圖層", "Paste as layer"), act: "paste-layer", enabled: true, key: "Ctrl+Shift+V", icon: @image-url("icons/paste-layer.svg") },
@@ -762,6 +763,7 @@ export component AppWindow inherits Window {
     callback language-changed(int);
 
     changed canvas-w => { root.canvas-resized(); }
+    changed canvas-h => { root.canvas-resized(); }
     // Collapsing can destroy the focused widget; keep keyboard shortcuts alive.
     // Layout switches can also destroy a hovered button before it sees the pointer
     // leave, so drop any tooltip it was showing.
@@ -1270,6 +1272,7 @@ export component AppWindow inherits Window {
                             if root.tab == 1: VerticalLayout {
                                 spacing: 6px;
                                 Section { text: T.t("圖層（上方在前）", "Layers (top first)"); }
+                                Button { text: T.t("＋ 新增繪圖圖層", "+ New paint layer"); clicked => { root.action("add-paint"); } }
                                 for l[i] in root.layers: Rectangle {
                                     height: 28px;
                                     border-radius: 4px;
@@ -1293,7 +1296,11 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if root.layers.length == 0: Text { text: T.t("尚無圖層。用文字/形狀工具、貼圖或「加入圖片」。", "No layers yet. Use Text/Shapes, stickers or Add image."); wrap: word-wrap; color: #666; }
+                                Button {
+                                    text: root.has-layer ? T.t("選取底圖", "Select base image") : T.t("✓ 底圖", "✓ Base image");
+                                    enabled: root.has-layer;
+                                    clicked => { root.action("select-base"); }
+                                }
                                 HorizontalLayout {
                                     spacing: 2px;
                                     alignment: start;
@@ -1320,7 +1327,7 @@ export component AppWindow inherits Window {
                                     spacing: 6px;
                                     Section { text: T.t("選取的圖層", "Selected layer"); }
                                     LineEdit { text <=> root.l-name; edited => { root.layer-edited("name"); } }
-                                    LabeledSlider { label: T.t("不透明度", "Opacity"); minimum: 0; maximum: 100; value <=> root.l-opacity; has-apply: false; changed value => { root.layer-edited("opacity"); } }
+                                    LabeledSlider { label: T.t("不透明度", "Opacity"); minimum: 0; maximum: 100; value <=> root.l-opacity; has-apply: false; edited(v) => { root.layer-edited("opacity"); } }
                                     HorizontalLayout {
                                         spacing: 6px;
                                         Text { text: T.t("混合模式", "Blend mode"); width: 78px; vertical-alignment: center; }
@@ -1333,7 +1340,7 @@ export component AppWindow inherits Window {
                                     if root.sel-kind == 0: VerticalLayout {
                                         spacing: 6px;
                                         TextEdit { accessible-label: T.t("文字內容", "Text content"); height: 70px; text <=> root.l-text; edited => { root.layer-edited("text"); } }
-                                        LabeledSlider { label: T.t("字級", "Size"); minimum: 6; maximum: 400; value <=> root.l-font-size; has-apply: false; changed value => { root.layer-edited("font-size"); } }
+                                        LabeledSlider { label: T.t("字級", "Size"); minimum: 6; maximum: 400; value <=> root.l-font-size; has-apply: false; edited(v) => { root.layer-edited("font-size"); } }
                                         ComboBox { model: root.font-names; current-index <=> root.l-font; selected => { root.layer-edited("font"); } }
                                         HorizontalLayout {
                                             CheckBox { text: T.t("外框", "Outline"); checked <=> root.l-stroke; toggled => { root.layer-edited("stroke"); } }
@@ -1350,7 +1357,7 @@ export component AppWindow inherits Window {
                                     if root.sel-kind == 1 || root.sel-kind == 3: Text { text: T.t("在畫布上拖曳右下角控點可等比縮放。", "Drag the bottom-right handle on the canvas to resize."); font-size: 11px; color: #666; wrap: word-wrap; }
                                     if root.sel-kind == 2: VerticalLayout {
                                         spacing: 6px;
-                                        LabeledSlider { label: T.t("線寬", "Line width"); minimum: 1; maximum: 60; value <=> root.l-stroke-width; has-apply: false; changed value => { root.layer-edited("stroke-width"); } }
+                                        LabeledSlider { label: T.t("線寬", "Line width"); minimum: 1; maximum: 60; value <=> root.l-stroke-width; has-apply: false; edited(v) => { root.layer-edited("stroke-width"); } }
                                         CheckBox { text: T.t("填滿", "Filled"); checked <=> root.l-filled; toggled => { root.layer-edited("filled"); } }
                                         IBtn { icon: @image-url("icons/fill-color.svg"); tip: T.t("線色=色 1 / 填色=色 2", "Stroke = colour 1 / fill = colour 2"); clicked => { root.layer-edited("color"); } }
                                     }
@@ -2173,6 +2180,7 @@ export component AppWindow inherits Window {
             KeyRow { keys: "C H U R Shift+R J"; what: T.t("裁切、平移、形狀、打碼框、打碼筆刷、膠帶貼紙", "Crop, pan, shapes, redact box, redact brush, tape stickers"); }
             KeyRow { keys: "G W O"; what: T.t("漸層、魔術棒選取、仿製印章（右鍵或 Alt+點選取樣）", "Gradient, magic wand, clone stamp (right-click or Alt+click to sample)"); }
             KeyRow { keys: "X"; what: T.t("交換色 1 / 色 2", "Swap colour 1 / 2"); }
+            KeyRow { keys: T.t("滾輪 / 中鍵", "Wheel / middle click"); what: T.t("檢視時縮放 / 切換 100% 與符合視窗", "Viewer zoom / toggle 100% and fit"); }
             KeyRow { keys: T.t("中鍵拖曳 / Ctrl+滾輪", "Middle-drag / Ctrl+wheel"); what: T.t("平移 / 縮放", "Pan / zoom"); }
             Text { text: T.t("選單", "Menus"); font-weight: 700; color: #1f3b63; }
             KeyRow { keys: "Alt+F E V I L T H"; what: T.t("開啟檔案、編輯、檢視、影像、圖層、工具、說明選單；方向鍵移動、Enter 執行、Esc 關閉", "Open File, Edit, View, Image, Layer, Tools, Help; arrows move, Enter runs, Esc closes"); }

@@ -977,56 +977,62 @@ fn blend_rgba_mode(
         let ty = (y + oy) as u32;
         for ox in start_ox..end_ox {
             let pixel = overlay.get_pixel(ox as u32, oy as u32);
-            let sa = (f32::from(pixel[3]) / 255.0) * opacity;
-            if sa <= 0.0 {
-                continue;
-            }
-
             let tx = (x + ox) as u32;
-            let dst = canvas.get_pixel_mut(tx, ty);
-            let da = f32::from(dst[3]) / 255.0;
-
-            let sr = f32::from(pixel[0]) / 255.0;
-            let sg = f32::from(pixel[1]) / 255.0;
-            let sb = f32::from(pixel[2]) / 255.0;
-
-            if da <= 0.0 {
-                dst[0] = pixel[0];
-                dst[1] = pixel[1];
-                dst[2] = pixel[2];
-                dst[3] = (sa * 255.0).round().clamp(0.0, 255.0) as u8;
-                continue;
-            }
-
-            let dr = f32::from(dst[0]) / 255.0;
-            let dg = f32::from(dst[1]) / 255.0;
-            let db = f32::from(dst[2]) / 255.0;
-
-            let br = blend_channel(dr, sr, mode);
-            let bg = blend_channel(dg, sg, mode);
-            let bb = blend_channel(db, sb, mode);
-
-            // W3C Compositing and Blending Level 1 general alpha-compositing equation.
-            let cr = (1.0 - da) * sr + da * br;
-            let cg = (1.0 - da) * sg + da * bg;
-            let cb = (1.0 - da) * sb + da * bb;
-
-            let out_a = sa + da * (1.0 - sa);
-            if out_a <= 0.0 {
-                *dst = Rgba([0, 0, 0, 0]);
-                continue;
-            }
-
-            let out_r = (sa * cr + da * (1.0 - sa) * dr) / out_a;
-            let out_g = (sa * cg + da * (1.0 - sa) * dg) / out_a;
-            let out_b = (sa * cb + da * (1.0 - sa) * db) / out_a;
-
-            dst[0] = (out_r * 255.0).round().clamp(0.0, 255.0) as u8;
-            dst[1] = (out_g * 255.0).round().clamp(0.0, 255.0) as u8;
-            dst[2] = (out_b * 255.0).round().clamp(0.0, 255.0) as u8;
-            dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            blend_pixel_mode(canvas.get_pixel_mut(tx, ty), pixel, opacity, mode);
         }
     }
+}
+
+/// Blend one source pixel using the same rounding as image export.
+/// The caller supplies a finite opacity in 0..=1.
+#[inline]
+pub fn blend_pixel_mode(dst: &mut Rgba<u8>, pixel: &Rgba<u8>, opacity: f32, mode: BlendMode) {
+    let sa = (f32::from(pixel[3]) / 255.0) * opacity;
+    if sa <= 0.0 {
+        return;
+    }
+
+    let da = f32::from(dst[3]) / 255.0;
+
+    let sr = f32::from(pixel[0]) / 255.0;
+    let sg = f32::from(pixel[1]) / 255.0;
+    let sb = f32::from(pixel[2]) / 255.0;
+
+    if da <= 0.0 {
+        dst[0] = pixel[0];
+        dst[1] = pixel[1];
+        dst[2] = pixel[2];
+        dst[3] = (sa * 255.0).round().clamp(0.0, 255.0) as u8;
+        return;
+    }
+
+    let dr = f32::from(dst[0]) / 255.0;
+    let dg = f32::from(dst[1]) / 255.0;
+    let db = f32::from(dst[2]) / 255.0;
+
+    let br = blend_channel(dr, sr, mode);
+    let bg = blend_channel(dg, sg, mode);
+    let bb = blend_channel(db, sb, mode);
+
+    // W3C Compositing and Blending Level 1 general alpha-compositing equation.
+    let cr = (1.0 - da) * sr + da * br;
+    let cg = (1.0 - da) * sg + da * bg;
+    let cb = (1.0 - da) * sb + da * bb;
+
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        *dst = Rgba([0, 0, 0, 0]);
+        return;
+    }
+
+    let out_r = (sa * cr + da * (1.0 - sa) * dr) / out_a;
+    let out_g = (sa * cg + da * (1.0 - sa) * dg) / out_a;
+    let out_b = (sa * cb + da * (1.0 - sa) * db) / out_a;
+
+    dst[0] = (out_r * 255.0).round().clamp(0.0, 255.0) as u8;
+    dst[1] = (out_g * 255.0).round().clamp(0.0, 255.0) as u8;
+    dst[2] = (out_b * 255.0).round().clamp(0.0, 255.0) as u8;
+    dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
 #[cfg(test)]

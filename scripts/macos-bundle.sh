@@ -10,8 +10,10 @@ mkdir -p dist/universal
 for b in pixel-studio studio-cli; do
   lipo -create -output dist/universal/$b \
     target/aarch64-apple-darwin/release/$b target/x86_64-apple-darwin/release/$b
+  lipo "dist/universal/$b" -verify_arch arm64 x86_64
+  lipo -info "dist/universal/$b"
 done
-lipo -info dist/universal/pixel-studio
+dist/universal/studio-cli --version
 
 # icon
 ICONSET=dist/PixelStudio.iconset
@@ -30,7 +32,8 @@ cp models/*.onnx "$APP/Contents/MacOS/models/"
 cp dist/PixelStudio.icns "$APP/Contents/Resources/"
 sed "s/__VERSION__/$VERSION/g" scripts/Info.plist > "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
-codesign --force --deep --sign - "$APP" || true
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 cd dist
 ditto -c -k --sequesterRsrc --keepParent "Pixel Studio.app" pixel-studio-macos-universal-app.zip

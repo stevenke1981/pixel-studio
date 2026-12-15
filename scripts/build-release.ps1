@@ -30,7 +30,7 @@ try {
     }
 
     Write-Host "Building release workspace..."
-    cargo build --release --workspace --locked -j 2
+    cargo build --release --locked -j 2
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
 
     New-Item -ItemType Directory -Force -Path $distPath | Out-Null

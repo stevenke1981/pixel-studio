@@ -32,6 +32,12 @@ Downloads: [Releases](https://github.com/stevenke1981/pixel-studio/releases)
 - Select the Crop tool and choose a rectangle, circle, or freehand outline in the Adjust panel. Drag a freehand outline and release to close it. Choose whether to keep or remove the selected content, then press Enter or Apply crop. Removed pixels become transparent; keeping a nonrectangular selection trims to its bounds and makes the outside transparent. Masked crops flatten visible layers, which Undo restores. Export to PNG or another transparency-capable format to preserve transparency.
 - Select the Tape sticker brush, choose one of ten patterns and a width in the Tools panel, and drag to apply it. Each stroke is a separate editable layer that can be moved, adjusted, or undone. Tape is translucent decoration; use the redaction tool to conceal sensitive information.
 
+## v0.7.0 · 4K viewing and transparent paint layers
+
+- View 3840 × 2160 images at full resolution. Roll the wheel to zoom at the pointer in viewer mode. Middle-click to toggle 100% and fit, or middle-drag to pan. In the editor, use Ctrl+wheel to zoom.
+- Press **Ctrl+Shift+N** for a transparent paint layer. Brushes, eraser and fill edit the selected image layer. Choose **Select base image** to paint on the base. Save a `.pixel-project` to keep the layers editable.
+- See the [v0.7.0 release notes and limitations](https://github.com/stevenke1981/pixel-studio/blob/v0.7.0/docs/releases/v0.7.0.zh-TW.md) (Traditional Chinese).
+
 ## v0.6.0: one-click C2PA removal, movable C2PA dialog
 
 - **One-click C2PA removal** in the top bar, floating quick toolbar, Tools menu and C2PA dialog. Saves `name_no_c2pa.ext` next to the original with no dialog and never overwrites (`_2`, `_3` on name clashes). "Write C2PA on save" is then turned off so the next save does not sign the image again. The copy comes from the source file, without unsaved edits.
