@@ -19,6 +19,8 @@ use studio_core::{
 };
 
 const MAX_UNDO: usize = 40;
+// Bound pixel storage for large canvases while retaining the most recent edit.
+const UNDO_PIXEL_BUDGET: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tool {
@@ -193,6 +195,21 @@ pub struct Snapshot {
     focused_box: Option<usize>,
 }
 
+impl Snapshot {
+    fn pixel_bytes(&self) -> usize {
+        self.image.len()
+            + self.selection_mask.as_ref().map_or(0, |m| m.len())
+            + self
+                .layers
+                .iter()
+                .map(|layer| match layer {
+                    ComposeLayer::Image(i) => i.image.as_bytes().len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
+}
+
 /// Brush/tool settings shared by the UI.
 #[derive(Debug, Clone)]
 pub struct ToolSettings {
@@ -357,11 +374,25 @@ impl Doc {
 
     /// Record the current state before a modification.
     pub fn checkpoint(&mut self) {
-        self.undo.push(self.snapshot());
-        if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
-        }
+        self.record_edit(self.snapshot());
+    }
+
+    fn record_edit(&mut self, before: Snapshot) {
         self.redo.clear();
+        self.undo.push(before);
+        let mut bytes = 0usize;
+        let keep = self
+            .undo
+            .iter()
+            .rev()
+            .take(MAX_UNDO)
+            .take_while(|s| {
+                bytes = bytes.saturating_add(s.pixel_bytes());
+                bytes <= UNDO_PIXEL_BUDGET
+            })
+            .count()
+            .max(1);
+        self.undo.drain(..self.undo.len() - keep);
     }
 
     pub fn can_undo(&self) -> bool {
@@ -429,11 +460,7 @@ impl Doc {
         if before.revision == self.revision && before.boxes == self.boxes {
             return;
         }
-        self.undo.push(before);
-        if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.record_edit(before);
     }
 
     // ------------------------------------------------------------ compositing
@@ -481,6 +508,57 @@ impl Doc {
     /// Write the composite (image + layers) for `r` into an RGBA8 buffer of the
     /// canvas size. Only the dirty rectangle is recomputed.
     pub fn composite_into(&mut self, buf: &mut [u8], r: IRect) {
+        // Paint layers need no resampling. Blend only the touched rows, without
+        // allocating or rerendering a full-size overlay on each pointer move.
+        if self.layers.iter().filter(|l| l.is_visible()).all(|l| {
+            matches!(l,
+            ComposeLayer::Image(i) if i.sticker.is_none() && i.image.as_rgba8().is_some()
+                && i.width == i.image.width() && i.height == i.image.height())
+        }) {
+            self.overlay = None;
+            let stride = self.width() as usize * 4;
+            for y in r.y0..r.y1 {
+                let start = y as usize * stride + r.x0 as usize * 4;
+                let end = y as usize * stride + r.x1 as usize * 4;
+                buf[start..end].copy_from_slice(&self.image.as_raw()[start..end]);
+            }
+            for layer in &self.layers {
+                let ComposeLayer::Image(l) = layer else {
+                    continue;
+                };
+                if !l.visible || l.opacity.is_nan() || l.opacity <= 0.0 {
+                    continue;
+                }
+                let Some(src) = l.image.as_rgba8() else {
+                    continue;
+                };
+                let x0 = r.x0.max(l.x.max(0) as u32);
+                let x1 = r.x1.min(l.x.saturating_add_unsigned(l.width).max(0) as u32);
+                let y0 = r.y0.max(l.y.max(0) as u32);
+                let y1 =
+                    r.y1.min(l.y.saturating_add_unsigned(l.height).max(0) as u32);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let pixel =
+                            src.get_pixel(x.wrapping_sub_signed(l.x), y.wrapping_sub_signed(l.y));
+                        if pixel[3] == 0 {
+                            continue;
+                        }
+                        let offset = y as usize * stride + x as usize * 4;
+                        let dst = <Rgba<u8> as image::Pixel>::from_slice_mut(
+                            &mut buf[offset..offset + 4],
+                        );
+                        studio_core::compose::blend_pixel_mode(
+                            dst,
+                            pixel,
+                            l.opacity.min(1.0),
+                            l.blend_mode,
+                        );
+                    }
+                }
+            }
+            return;
+        }
         if self
             .layers
             .iter()
@@ -558,6 +636,48 @@ impl Doc {
 
     // ------------------------------------------------------------ painting
 
+    /// Ordinary image layers keep painted pixels editable in v2 projects.
+    pub fn add_paint_layer(&mut self, name: String) {
+        let mut layer = ImageLayer::new(name, DynamicImage::new_rgba8(self.width(), self.height()));
+        layer.x = 0;
+        layer.y = 0;
+        self.push_layer(ComposeLayer::Image(layer));
+    }
+
+    /// No selection means the base. Never silently redirect an invalid target to it.
+    pub fn can_paint(&self) -> bool {
+        self.selected.is_none_or(|i| {
+            matches!(self.layers.get(i),
+            Some(ComposeLayer::Image(l)) if l.visible && l.opacity > 0.0 && l.sticker.is_none()
+                && l.width > 0 && l.height > 0)
+        })
+    }
+
+    fn paint_point(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        if let Some(ComposeLayer::Image(l)) = self.selected.and_then(|i| self.layers.get(i)) {
+            (
+                (x - l.x as f32) * l.image.width() as f32 / l.width as f32,
+                (y - l.y as f32) * l.image.height() as f32 / l.height as f32,
+            )
+        } else {
+            (x, y)
+        }
+    }
+
+    fn paint_pixels(&mut self) -> Option<&mut RgbaImage> {
+        let Some(i) = self.selected else {
+            return Some(&mut self.image);
+        };
+        let ComposeLayer::Image(l) = self.layers.get_mut(i)? else {
+            return None;
+        };
+        if l.image.as_rgba8().is_none() {
+            l.image = DynamicImage::ImageRgba8(l.image.to_rgba8());
+        }
+        self.overlay_dirty = true;
+        l.image.as_mut_rgba8()
+    }
+
     pub fn begin_tape_stroke(&mut self) {
         let image = DynamicImage::ImageRgba8(RgbaImage::new(self.width(), self.height()));
         let mut layer = ImageLayer::new("Tape".into(), image);
@@ -613,19 +733,65 @@ impl Doc {
             }
             return false;
         }
-        let (x0, y0, x1, y1) = (
-            from.0.round() as i32,
-            from.1.round() as i32,
-            to.0.round() as i32,
-            to.1.round() as i32,
-        );
-        let color = Rgba(if secondary || tool == Tool::Eraser {
+        let canvas_from = from;
+        let canvas_to = to;
+        let on_layer = self.selected.is_some() && tool.is_raster() && tool != Tool::Mosaic;
+        let mut scale = 1.0;
+        let mut scaled = false;
+        let (from, to) = if on_layer {
+            if !self.can_paint() {
+                return false;
+            }
+            let Some(ComposeLayer::Image(l)) = self.selected.and_then(|i| self.layers.get(i))
+            else {
+                return false;
+            };
+            scale = (l.image.width() as f32 / l.width as f32)
+                .min(l.image.height() as f32 / l.height as f32);
+            scaled = l.width != l.image.width() || l.height != l.image.height();
+            let Some((from, to)) = clip_segment(from, to, self.width(), self.height(), 0.) else {
+                return false;
+            };
+            let (a, b) = (self.paint_point(from), self.paint_point(to));
+            // Clip in source space before calling line tools, even for tiny, scaled layers.
+            let Some(segment) = clip_segment(
+                a,
+                b,
+                l.image.width(),
+                l.image.height(),
+                (s.stroke_width * scale * 1.5).clamp(4.0, 256.0),
+            ) else {
+                return false;
+            };
+            segment
+        } else {
+            (from, to)
+        };
+        let pixel = |v: f32| {
+            if on_layer {
+                v.floor() as i32
+            } else {
+                v.round() as i32
+            }
+        };
+        let (x0, y0, x1, y1) = (pixel(from.0), pixel(from.1), pixel(to.0), pixel(to.1));
+        let color = Rgba(if on_layer && tool == Tool::Eraser {
+            [0; 4]
+        } else if secondary || tool == Tool::Eraser {
             s.color2
         } else {
             s.color1
         });
-        let r = (s.stroke_width / 2.0).max(0.5);
-        let img = &mut self.image;
+        let width = (s.stroke_width * scale).clamp(1.0, 512.0);
+        let r = width / 2.0;
+        let img = if on_layer {
+            let Some(img) = self.paint_pixels() else {
+                return false;
+            };
+            img
+        } else {
+            &mut self.image
+        };
         let pad = match tool {
             Tool::Pencil => {
                 d::draw_pencil_line(img, x0, y0, x1, y1, color);
@@ -640,12 +806,12 @@ impl Doc {
                 r + 2.0
             }
             Tool::Airbrush => {
-                let ar = (s.stroke_width * 1.5).clamp(4.0, 64.0);
+                let ar = (width * 1.5).clamp(4.0, 64.0);
                 d::draw_airbrush(img, x1, y1, ar, 25, color);
                 ar + 2.0
             }
             Tool::Calligraphy => {
-                let cw = (s.stroke_width * 1.5).clamp(3.0, 64.0);
+                let cw = (width * 1.5).clamp(3.0, 64.0);
                 d::draw_calligraphy_stroke(img, x0, y0, x1, y1, cw, 45.0, color);
                 cw + 2.0
             }
@@ -692,26 +858,38 @@ impl Doc {
             }
             _ => return false,
         };
-        if let Some(rect) =
-            IRect::around(from.0, from.1, to.0, to.1, pad, self.width(), self.height())
-        {
+        if scaled {
+            // Resampling can affect pixels beyond the native brush footprint.
+            self.layers_changed();
+        } else if let Some(rect) = IRect::around(
+            canvas_from.0,
+            canvas_from.1,
+            canvas_to.0,
+            canvas_to.1,
+            pad,
+            self.width(),
+            self.height(),
+        ) {
             self.mark(rect);
         }
         true
     }
 
     pub fn flood_fill(&mut self, x: f32, y: f32, color: [u8; 4], tolerance: u8) -> bool {
-        if self.sample(x, y).is_none() {
+        if !self.can_paint() || self.sample(x, y).is_none() {
+            return false;
+        }
+        let (x, y) = self.paint_point((x, y));
+        if let Some(ComposeLayer::Image(l)) = self.selected.and_then(|i| self.layers.get(i))
+            && (x < 0.0 || y < 0.0 || x >= l.image.width() as f32 || y >= l.image.height() as f32)
+        {
             return false;
         }
         self.checkpoint();
-        studio_core::drawing::flood_fill(
-            &mut self.image,
-            x as u32,
-            y as u32,
-            Rgba(color),
-            tolerance,
-        );
+        let Some(img) = self.paint_pixels() else {
+            return false;
+        };
+        studio_core::drawing::flood_fill(img, x as u32, y as u32, Rgba(color), tolerance);
         self.mark(IRect::full(self.width(), self.height()));
         true
     }
@@ -1166,7 +1344,19 @@ impl Doc {
         (0..self.layers.len()).rev().find(|&i| {
             self.layers[i].is_visible()
                 && self.layer_bounds(i).is_some_and(|(bx, by, bw, bh)| {
-                    x >= bx && y >= by && x < bx + bw && y < by + bh
+                    if !(x >= bx && y >= by && x < bx + bw && y < by + bh) {
+                        return false;
+                    }
+                    if let ComposeLayer::Image(l) = &self.layers[i]
+                        && l.sticker.is_none()
+                        && let Some(img) = l.image.as_rgba8()
+                    {
+                        let px = ((x - bx) * img.width() as f32 / bw) as u32;
+                        let py = ((y - by) * img.height() as f32 / bh) as u32;
+                        return l.opacity > 0.
+                            && img.get_pixel_checked(px, py).is_some_and(|p| p[3] != 0);
+                    }
+                    true
                 })
         })
     }
@@ -1748,7 +1938,35 @@ pub fn move_layer(l: &mut ComposeLayer, dx: i32, dy: i32) {
     }
 }
 
-/// Source-over blend of `src` onto `dst` (straight alpha).
+/// Clip a brush centre line to the padded source rectangle.
+fn clip_segment(
+    a: (f32, f32),
+    b: (f32, f32),
+    w: u32,
+    h: u32,
+    pad: f32,
+) -> Option<((f32, f32), (f32, f32))> {
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for (start, end, size) in [(a.0, b.0, w), (a.1, b.1, h)] {
+        let d = end - start;
+        if !d.is_finite() {
+            return None;
+        }
+        if d == 0.0 {
+            if start < -pad || start >= size as f32 + pad {
+                return None;
+            }
+        } else {
+            let t0 = (-pad - start) / d;
+            let t1 = (size as f32 + pad - start) / d;
+            lo = lo.max(t0.min(t1));
+            hi = hi.min(t0.max(t1));
+        }
+    }
+    let point = |t| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    (lo <= hi).then(|| (point(lo), point(hi)))
+}
+
 fn over(dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
     let sa = src[3] as u32;
     if sa == 0 {
@@ -2045,6 +2263,126 @@ mod tests {
         let mut b = vec![0u8; (d.width() * d.height() * 4) as usize];
         d.composite_into(&mut b, IRect::full(d.width(), d.height()));
         b
+    }
+
+    #[test]
+    fn transparent_layer_edits_survive_history_and_project_roundtrip() {
+        let mut d = Doc::new(90, 70);
+        let base = d.image.clone();
+        d.add_paint_layer("Ink".into());
+        assert_eq!(d.selected, Some(0));
+        assert_eq!(buf(&mut d), base.as_raw().clone());
+        let before = d.begin_gesture();
+        d.dirty = None;
+        let tools = ToolSettings::default();
+        for x in 15..25 {
+            assert!(d.stroke(
+                Tool::Brush,
+                (x as f32, 20.),
+                (x as f32 + 1., 20.),
+                false,
+                &tools
+            ));
+        }
+        d.commit_gesture(before);
+        assert!(d.dirty.unwrap().x1 < 40);
+        let painted = buf(&mut d);
+        assert_ne!(painted, *base.as_raw());
+        assert_eq!(d.hit_test(20., 20.), Some(0));
+        assert_eq!(d.hit_test(60., 60.), None);
+        assert_eq!(d.image, base);
+        assert!(d.undo());
+        assert_eq!(buf(&mut d), *base.as_raw());
+        assert!(d.redo());
+        assert_eq!(buf(&mut d), painted);
+        let mut copy = Doc::new(1, 1);
+        copy.load_project_json(&d.to_project_json().unwrap())
+            .unwrap();
+        copy.selected = Some(0);
+        assert_eq!(buf(&mut copy), painted);
+        assert!(copy.stroke(Tool::Eraser, (20., 20.), (20., 20.), false, &tools));
+        let ComposeLayer::Image(i) = &copy.layers[0] else {
+            panic!()
+        };
+        assert_eq!(i.image.as_rgba8().unwrap().get_pixel(20, 20)[3], 0);
+        assert_eq!(copy.image, base);
+    }
+
+    #[test]
+    fn stroke_outside_canvas_cannot_change_offset_layer_without_history() {
+        let mut d = Doc::new(80, 80);
+        d.add_paint_layer("Ink".into());
+        d.move_selected(-30, 0);
+        let saved = d.to_project_json().unwrap();
+        d.mark_saved();
+        let before = d.begin_gesture();
+        assert!(!d.stroke(
+            Tool::Pencil,
+            (-20., 20.),
+            (-20., 20.),
+            false,
+            &ToolSettings::default()
+        ));
+        d.commit_gesture(before);
+        assert!(!d.is_modified());
+        assert_eq!(saved, d.to_project_json().unwrap());
+    }
+
+    #[test]
+    fn layer_coordinates_fill_and_invalid_targets_protect_base() {
+        let mut d = Doc::new(80, 80);
+        let base = d.image.clone();
+        let mut l = ImageLayer::new("photo".into(), DynamicImage::new_rgb8(20, 20));
+        l.x = 10;
+        l.y = 20;
+        l.width = 40;
+        l.height = 40;
+        d.push_layer(ComposeLayer::Image(l));
+        let tools = ToolSettings::default();
+        assert!(!d.flood_fill(9., 20., [1; 4], 0));
+        assert!(d.flood_fill(11., 21., [38, 70, 220, 255], 0));
+        assert!(d.stroke(Tool::Pencil, (20., 30.), (20., 30.), false, &tools));
+        assert!(d.stroke(Tool::Pencil, (49., 59.), (49., 59.), false, &tools));
+        let ComposeLayer::Image(i) = &mut d.layers[0] else {
+            panic!()
+        };
+        let img = i.image.as_rgba8().unwrap();
+        assert_eq!(img.get_pixel(5, 5).0, tools.color1);
+        assert_eq!(img.get_pixel(19, 19).0, tools.color1);
+        assert_eq!(img.get_pixel(0, 0).0, [38, 70, 220, 255]);
+        i.visible = false;
+        for target in [Some(0), Some(5)] {
+            d.selected = target;
+            assert!(!d.stroke(Tool::Brush, (20., 30.), (22., 30.), false, &tools));
+            assert!(!d.flood_fill(20., 30., [1; 4], 0));
+        }
+        d.add_text(0., 0., "Text".into());
+        assert!(!d.can_paint());
+        assert_eq!(d.image, base);
+    }
+
+    #[test]
+    fn dirty_native_image_stack_matches_export_including_offset_and_blend() {
+        let mut d = Doc::new(40, 30);
+        d.add_paint_layer("bottom".into());
+        d.flood_fill(0., 0., [120, 100, 65, 170], 0);
+        d.add_paint_layer("top".into());
+        d.flood_fill(0., 0., [30, 50, 65, 170], 0);
+        d.move_selected(-5, 3);
+        d.set_selected_blend_mode(BlendMode::Multiply);
+        let mut bytes = buf(&mut d);
+        assert_eq!(bytes, d.flattened().into_rgba8().into_raw());
+        d.dirty = None;
+        d.stroke(
+            Tool::Eraser,
+            (5., 10.),
+            (9., 10.),
+            false,
+            &ToolSettings::default(),
+        );
+        let r = d.dirty.unwrap();
+        d.composite_into(&mut bytes, r);
+        assert_eq!(bytes, d.flattened().into_rgba8().into_raw());
     }
 
     #[test]

@@ -100,6 +100,7 @@ enum Drag {
         aspect: f32,
     },
     Pan {
+        middle_click: bool,
         mouse: (f32, f32),
         pan: (f32, f32),
     },
@@ -1197,7 +1198,15 @@ fn set_panel_layout(ui: &AppWindow, st: &S, collapsed: bool, hidden: bool) {
 
 fn zoom_at(st: &S, factor: f32, at: (f32, f32)) {
     let mut s = st.borrow_mut();
-    let nz = (s.zoom * factor).clamp(0.02, 64.0);
+    let zoom = s.zoom * factor;
+    set_zoom_at(&mut s, zoom, at);
+}
+
+fn set_zoom_at(s: &mut State, zoom: f32, at: (f32, f32)) {
+    let nz = zoom.clamp(0.02, 64.0);
+    if nz == s.zoom {
+        return;
+    }
     let k = nz / s.zoom;
     s.pan = (at.0 - (at.0 - s.pan.0) * k, at.1 - (at.1 - s.pan.1) * k);
     s.zoom = nz;
@@ -2792,6 +2801,7 @@ fn pointer(
             }
             if button == 2 || tool == Tool::Hand {
                 s.drag = Drag::Pan {
+                    middle_click: s.view_mode && button == 2,
                     mouse: (mx, my),
                     pan: s.pan,
                 };
@@ -2822,6 +2832,19 @@ fn pointer(
                     return;
                 }
             }
+            if (tool.is_raster() && tool != Tool::Mosaic || tool == Tool::Fill)
+                && !s.doc.can_paint()
+            {
+                ui.set_status(
+                    tl(
+                        s.zh,
+                        "請選取可見的圖片圖層、底圖，或新增繪圖圖層。",
+                        "Select a visible image layer, the base, or a new paint layer.",
+                    )
+                    .into(),
+                );
+                return;
+            }
             match tool {
                 t if t.is_raster() || t == Tool::RedactBrush || t == Tool::Tape => {
                     if t == Tool::Tape && s.doc.sample(p.0, p.1).is_none() {
@@ -2831,7 +2854,16 @@ fn pointer(
                     if t == Tool::Tape {
                         s.doc.begin_tape_stroke();
                     }
-                    s.doc.stroke(t, p, p, secondary, &s.tools);
+                    if !s.doc.stroke(t, p, p, secondary, &s.tools) && s.doc.selected.is_some() {
+                        ui.set_status(
+                            tl(
+                                s.zh,
+                                "請在選取的圖層範圍內繪製。",
+                                "Draw inside the selected layer.",
+                            )
+                            .into(),
+                        );
+                    }
                     s.drag = Drag::Paint { last: p, secondary };
                 }
                 Tool::Fill => {
@@ -2840,7 +2872,18 @@ fn pointer(
                     } else {
                         s.tools.color1
                     };
-                    s.doc.flood_fill(p.0, p.1, c, s.tools.fill_tolerance);
+                    if !s.doc.flood_fill(p.0, p.1, c, s.tools.fill_tolerance)
+                        && s.doc.selected.is_some()
+                    {
+                        ui.set_status(
+                            tl(
+                                s.zh,
+                                "請在選取的圖層範圍內填色。",
+                                "Fill inside the selected layer.",
+                            )
+                            .into(),
+                        );
+                    }
                 }
                 Tool::Picker => {
                     if let Some(c) = s.doc.sample(p.0, p.1) {
@@ -3000,7 +3043,21 @@ fn pointer(
                 s.doc.stroke(tool, last, p, secondary, &s.tools);
                 s.drag = Drag::Paint { last: p, secondary };
             }
-            Drag::Pan { mouse, pan } => s.pan = (pan.0 + mx - mouse.0, pan.1 + my - mouse.1),
+            Drag::Pan {
+                mouse,
+                pan,
+                middle_click,
+            } => {
+                let (dx, dy) = (mx - mouse.0, my - mouse.1);
+                s.pan = (pan.0 + dx, pan.1 + dy);
+                if middle_click && dx.hypot(dy) >= 4.0 {
+                    s.drag = Drag::Pan {
+                        mouse,
+                        pan,
+                        middle_click: false,
+                    };
+                }
+            }
             Drag::Select { start } => {
                 if !s.doc.selection_path.is_empty() {
                     let point = (
@@ -3150,6 +3207,20 @@ fn pointer(
                 s.doc.finish_tape_stroke();
             }
             match s.drag {
+                Drag::Pan {
+                    middle_click: true,
+                    mouse,
+                    pan,
+                } if button == 2 && (mx - mouse.0).hypot(my - mouse.1) < 4.0 => {
+                    s.pan = pan;
+                    let (cw, ch) = (ui.get_canvas_w(), ui.get_canvas_h());
+                    let (w, h) = (s.doc.width() as f32, s.doc.height() as f32);
+                    if (s.zoom - 1.0).abs() < 1e-4 {
+                        (s.zoom, s.pan) = fit_for(cw, ch, w, h);
+                    } else {
+                        set_zoom_at(s, 1.0, mouse);
+                    }
+                }
                 Drag::Shape { start, now }
                     if (start.0 - now.0).abs() + (start.1 - now.1).abs() > 2.0 =>
                 {
@@ -3228,6 +3299,7 @@ fn with_doc(ui: &AppWindow, st: &S, f: impl FnOnce(&mut Doc)) {
         let mut s = st.borrow_mut();
         f(&mut s.doc);
         s.edit_session = None;
+        sync_layer_fields(ui, &s);
     }
     refresh(ui, st);
 }
@@ -3615,13 +3687,11 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
             with_doc(ui, st, |d| {
                 d.undo();
             });
-            sync_layer_fields(ui, &st.borrow());
         }
         "redo" => {
             with_doc(ui, st, |d| {
                 d.redo();
             });
-            sync_layer_fields(ui, &st.borrow());
         }
         "paste" | "paste-layer" => {
             match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
@@ -3793,6 +3863,29 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
             }
         }
         "grid" => st.borrow_mut().show_grid = ui.get_show_grid(),
+        "add-paint" => {
+            action(ui, st, "tab:1");
+            let name = format!(
+                "{} {}",
+                tl(zh, "繪圖", "Paint"),
+                st.borrow().doc.layers.len() + 1
+            );
+            with_doc(ui, st, |d| d.add_paint_layer(name));
+            ui.set_tool(Tool::Brush.index());
+            ui.invoke_tool_changed(Tool::Brush.index());
+            ui.set_status(
+                tl(
+                    zh,
+                    "已選取透明圖層，可直接繪圖。",
+                    "Transparent layer selected. Paint directly on the canvas.",
+                )
+                .into(),
+            );
+        }
+        "select-base" => with_doc(ui, st, |d| {
+            d.selected = None;
+            d.focus_box(None);
+        }),
         "layer-up" => with_doc(ui, st, |d| d.reorder_selected(1)),
         "layer-down" => with_doc(ui, st, |d| d.reorder_selected(-1)),
         "layer-dup" => with_doc(ui, st, |d| d.duplicate_selected()),
@@ -3802,9 +3895,7 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
         "layer-merge-down" => {
             let mut ok = false;
             with_doc(ui, st, |d| ok = d.merge_selected_down());
-            if ok {
-                sync_layer_fields(ui, &st.borrow());
-            } else {
+            if !ok {
                 ui.set_status(
                     tl(
                         zh,
@@ -3820,7 +3911,6 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
         "layer-flip-v" => with_doc(ui, st, |d| d.flip_selected_layer(false)),
         "layer-rot" => {
             with_doc(ui, st, |d| d.rotate_selected_layer(true));
-            sync_layer_fields(ui, &st.borrow());
         }
         "flatten" => with_doc(ui, st, |d| d.flatten()),
         "add-text" => {
@@ -3832,7 +3922,6 @@ fn action(ui: &AppWindow, st: &S, a: &str) {
             with_doc(ui, st, |d| {
                 d.add_text(d.width() as f32 * 0.1, d.height() as f32 * 0.1, n)
             });
-            sync_layer_fields(ui, &st.borrow());
         }
         "add-image" => {
             if let Some(p) = open_image_filter(rfd::FileDialog::new(), zh).pick_file() {
@@ -5105,6 +5194,7 @@ fn key(ui: &AppWindow, st: &S, text: &str, ctrl: bool, shift: bool) -> bool {
             "s" if shift => "save-as",
             "s" => "quick-save",
             "o" => "open",
+            "n" if shift => "add-paint",
             "n" => "new",
             "v" if shift => "paste-layer",
             "v" => "paste",
@@ -5244,12 +5334,27 @@ fn wire(ui: &AppWindow, st: &S) {
                            y: f32,
                            dy: f32,
                            ctrl: bool| {
-        if ctrl {
-            zoom_at(&st, if dy > 0.0 { 1.15 } else { 1.0 / 1.15 }, (x, y));
+        if dy == 0.0
+            || !dy.is_finite()
+            || !matches!(st.borrow().drag, Drag::None | Drag::Pan { .. })
+        {
+            return;
+        }
+        if ctrl || st.borrow().view_mode {
+            let step = (dy / 60.0).clamp(-4.0, 4.0);
+            zoom_at(&st, 1.15_f32.powf(step), (x, y));
         } else {
             st.borrow_mut().pan.1 += dy;
         }
-        refresh(&ui, &st)
+        let mut s = st.borrow_mut();
+        if matches!(s.drag, Drag::Pan { .. }) {
+            s.drag = Drag::Pan {
+                mouse: (x, y),
+                pan: s.pan,
+                middle_click: false,
+            };
+        }
+        sync_view(&ui, &s)
     });
     cb!(on_canvas_resized, |ui, st| {
         let refit = should_refit_on_resize(&mut st.borrow_mut());
@@ -5294,12 +5399,14 @@ fn wire(ui: &AppWindow, st: &S) {
             let i = s.doc.layers.len() as i32 - 1 - row;
             if i >= 0 {
                 s.doc.checkpoint();
+                s.edit_session = None;
                 s.doc.selected = Some(i as usize);
                 s.doc.with_selected(|l| match l {
                     ComposeLayer::Text(t) => t.visible = !t.visible,
                     ComposeLayer::Image(t) => t.visible = !t.visible,
                     ComposeLayer::Shape(t) => t.visible = !t.visible,
                 });
+                sync_layer_fields(&ui, &s);
             }
         }
         refresh(&ui, &st)
@@ -5723,6 +5830,7 @@ mod cursor_tests {
                 &doc,
                 Tool::Hand,
                 Drag::Pan {
+                    middle_click: false,
                     mouse: (0.0, 0.0),
                     pan: (0.0, 0.0)
                 },
@@ -7009,6 +7117,78 @@ mod save_convert_tests {
         assert_eq!(tip.get_text(), "Expand panel (F4)");
         assert!(!tip.get_left());
         assert!((tip.get_y() - (p.y + s.height + 4.0)).abs() < 0.5);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "ui-testing")]
+    fn viewer_zoom_4k_preserves_anchor_pan_and_cached_pixels() {
+        let (ui, st) = make_test_ui(true);
+        ui.window().set_size(slint::PhysicalSize::new(1400, 860));
+        st.borrow_mut().doc = Doc::new(3840, 2160);
+        refresh(&ui, &st);
+        fit(&ui, &st);
+        let original = st.borrow().zoom;
+        let pixels = st.borrow().buf.as_bytes().as_ptr();
+        let anchor = to_img(&st.borrow(), 410., 290.);
+        ui.invoke_canvas_scroll(410., 290., 60., false);
+        assert!(st.borrow().zoom > original);
+        let now = to_img(&st.borrow(), 410., 290.);
+        assert!((anchor.0 - now.0).hypot(anchor.1 - now.1) < 0.001);
+        ui.invoke_canvas_scroll(410., 290., -60., false);
+        assert!((st.borrow().zoom - original).abs() < 0.0001);
+        let middle = |k, x| ui.invoke_canvas_pointer(k, 2, x, 290., false, false, false);
+        middle(0, 410.);
+        middle(1, 410.);
+        assert_eq!(ui.get_zoom(), 1.);
+        middle(0, 410.);
+        middle(2, 450.);
+        middle(2, 410.);
+        middle(1, 410.);
+        assert_eq!(ui.get_zoom(), 1.);
+        middle(0, 410.);
+        middle(1, 410.);
+        assert_eq!(ui.get_zoom(), original);
+        assert_eq!(pixels, st.borrow().buf.as_bytes().as_ptr());
+        assert!(!st.borrow().doc.is_modified());
+        ui.invoke_action("toggle-mode".into());
+        let pan = st.borrow().pan;
+        ui.invoke_canvas_scroll(410., 290., 60., false);
+        assert_eq!(st.borrow().pan.1, pan.1 + 60.);
+        assert_eq!(st.borrow().zoom, original);
+        ui.invoke_canvas_scroll(410., 290., 60., true);
+        assert!(st.borrow().zoom > original);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "ui-testing")]
+    fn layer_shortcut_paint_and_reselect_do_not_lose_redo() {
+        let (ui, st) = make_test_ui(false);
+        st.borrow_mut().doc = Doc::new(96, 64);
+        assert!(key(&ui, &st, "n", true, true));
+        assert_eq!(ui.get_tab(), 1);
+        assert_eq!(st.borrow().doc.selected, Some(0));
+        ui.set_l_opacity(55.);
+        ui.invoke_layer_edited("opacity".into());
+        ui.invoke_action("add-paint".into());
+        st.borrow_mut().pan = (0., 0.);
+        st.borrow_mut().zoom = 1.;
+        let base = st.borrow().doc.image.clone();
+        for k in [0, 1] {
+            ui.invoke_canvas_pointer(k, 0, 30., 30., false, false, false);
+        }
+        assert_eq!(st.borrow().doc.image, base);
+        assert_ne!(st.borrow().doc.flattened().into_rgba8(), base);
+        ui.invoke_action("undo".into());
+        let rev = st.borrow().doc.revision();
+        ui.invoke_select_layer(1);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(ui.get_l_opacity(), 55.);
+        assert_eq!(st.borrow().doc.revision(), rev);
+        assert!(st.borrow().doc.can_redo());
+        ui.invoke_action("select-base".into());
+        assert_eq!(st.borrow().doc.selected, None);
         ui.hide().unwrap();
     }
 

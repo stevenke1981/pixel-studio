@@ -18,13 +18,21 @@ pub fn canvas_resize(
     new_height: u32,
     bg_color: Rgba<u8>,
 ) -> RgbaImage {
-    let mut new_img = RgbaImage::from_pixel(new_width, new_height, bg_color);
-    let copy_width = img.width().min(new_width);
-    let copy_height = img.height().min(new_height);
-
-    for y in 0..copy_height {
-        for x in 0..copy_width {
-            new_img.put_pixel(x, y, *img.get_pixel(x, y));
+    let mut new_img = RgbaImage::new(new_width, new_height);
+    if new_width == 0 || new_height == 0 {
+        return new_img;
+    }
+    let dst_stride = new_width as usize * 4;
+    let src_stride = img.width() as usize * 4;
+    let copied = src_stride.min(dst_stride);
+    let bg_row = bg_color.0.repeat(new_width as usize);
+    for (y, row) in new_img.chunks_exact_mut(dst_stride).enumerate() {
+        if y < img.height() as usize {
+            let start = y * src_stride;
+            row[..copied].copy_from_slice(&img.as_raw()[start..start + copied]);
+            row[copied..].copy_from_slice(&bg_row[copied..]);
+        } else {
+            row.copy_from_slice(&bg_row);
         }
     }
 
